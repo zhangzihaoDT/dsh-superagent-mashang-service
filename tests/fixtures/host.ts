@@ -36,7 +36,7 @@ type FakeAgent = {
 /** A text message, as DSH's job tools and subagents send their notices. */
 const notice = (id: string, text: string) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'tool-jobs', form: 'notice' } }) as unknown as UserMessage
 type HttpHandler = (req: unknown, res: unknown) => Promise<void>
-type Delivery = { sessionId: string; mode: 'queue' | 'steer'; id: string; text: string }
+type Delivery = { sessionId: string; mode: 'queue' | 'steer' | 'park'; id: string; text: string }
 
 /**
  * DSH's job registry as the Executor uses it, with DSH's job tools: the jobs a Session can see, their events, a wait and a
@@ -178,6 +178,10 @@ export async function startRuntime(seed?: (store: Store) => void) {
       agentCtx.reflect.provide('skills', { register: () => () => {} })
       agentCtx.reflect.provide('systemPrompt', { section: () => () => {} })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
+        append: (_target: 'next-step', message: UserMessage) => {
+          inbox.nextStep.push(message)
+          deliveries({ sessionId, mode: 'park', id: message.id, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
+        },
         // A pending message taken out, as DSH's inbox does by its id.
         remove: (id: string) => [inbox.nextTurn, inbox.nextStep].some(list => {
           const at = list.findIndex(message => message.id === id)

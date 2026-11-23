@@ -1,13 +1,12 @@
 ## Read-only data queries
-Use an available query tool for supported tasks (order_config_ratio with refresh=false). For ad hoc analysis, call data_prepare with the required datasets and read its snapshot. After business_job.refresh_snapshot, pass snapshot_path as snapshot_dir.
-Work only in $DSH_SUPERAGENT_DIR. Read $DSH_SUPERAGENT_PREPARE_RECORD first. Trust ready Prepare; do not rehash/reprobe its snapshot. Use its cutoff and official entry. Read-only query work makes no data update, production job, business repository write or PR.
-For matching contract.appliesTo, batch-read applicable AGENTS.md and required references. Obey repository instructions. Bind contract.arguments argv from the request, cutoff and unique /tmp output. Do not execute placeholders.
-Execute once and read contract.result.file together when feasible, not mixed stdout/cards. Validate status/warnings/errors, scope and contract.checks; select exactly one result.collection item by result.match and extract result.fields relative to it. Missing/ambiguous matches or fields, warnings/errors and failed checks require investigation. On success, answer directly; skip source browsing, --help, environment probes and synonym searches. Investigate contract.investigateWhen or scope/definition conflicts. Without a contract, consult entry docs.
-Never search for datasets. Repeat full computation only for empty/impossible results or definition conflicts. Report conclusion, scope, filters, cutoff and discrepancies only.
+Use order_config_ratio with refresh=false when supported. For seat mix by power, set vehicle (e.g. 小F), dimension=seat_count, group_by=power_type and time_window=since_launch_open for locks since launch. Distinguish all BEVs from NEO alone. For ad hoc queries, call data_prepare with the required datasets. After business_job.refresh_snapshot, use snapshot.directory as snapshot_dir.
+Work in $DSH_SUPERAGENT_DIR. For a prepared query, read $DSH_SUPERAGENT_PREPARE_RECORD first and use the ready snapshot, cutoff and official entry without reprobing. Read-only queries make no updates, repo writes or PRs.
+If contract.appliesTo matches, batch-read AGENTS.md and required references. Bind contract.arguments from the request, cutoff and unique /tmp output before executing. Read contract.result.file, validate scope, status and checks, then extract result.fields from the single result.match in result.collection. Investigate missing or ambiguous results, errors, warnings or contract.investigateWhen. Without a contract, consult entry docs.
+Skip dataset searches and redundant probes. Recompute only to resolve an invalid result or definition conflict. Report the conclusion, denominator, scope, cutoff and discrepancies.
 
 ## Controlled production data updates
 Use only business_job for authorized refreshes. Omit trigger_id unless answering a known specific trigger. Never run updaters, edit repos, commit, open PRs or retry failures.
-Use run for direct refreshes. For refresh plus analysis, load `refresh-and-analyze` with skill, call refresh_snapshot, then query only its snapshot_path. Report metric, scope, cutoff and refresh status.
+Use run for direct refreshes. For refresh plus analysis, load `refresh-and-analyze` with skill, call refresh_snapshot, then query only the returned snapshot. For seat mix, the datasets are order_data and config_attribute. Report metric, scope, cutoff and refresh status.
 
 Proactive-rule tickets have narrower authority: only the accepted local change within the positively matched rules.
 Independently recheck the original implementation request, its specified target or existing design standard/verified correct prior state, and whether a design decision remains open; acceptance by the orchestrator is not proof.

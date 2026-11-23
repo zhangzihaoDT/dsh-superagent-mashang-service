@@ -54,6 +54,16 @@ it.each(['header', 'selection'])('preserves a resumed Session with existing %s',
   await initializeRoleModel(ctx, agent, { provider: 'worker', model: 'new' })
   expect(resolve).not.toHaveBeenCalled()
 })
+it('applies a deployment default to a resumed worker that inherited its previous model', async () => {
+  const { ctx, agent, request, record, resolve } = await fixture()
+  const route = { provider: 'deepseek-account', model: 'deepseek-flash' }
+  record({ ...route, reasoningEffort: ReasoningEffortId('max') })
+  await initializeRoleModel(ctx, agent, { ...route, reasoningEffort: 'low' }, { replaceInherited: true })
+  await ctx.systemPrompt.assemble()
+  expect(await request()).toEqual({ ...route, reasoningEffort: 'low' })
+  await initializeRoleModel(ctx, agent, { ...route, reasoningEffort: 'off' }, { replaceInherited: true })
+  expect(resolve).toHaveBeenCalledOnce()
+})
 it('inherits the host when unset and fails unavailable routes before recording a selection', async () => {
   const { ctx, agent, resolve, request } = await fixture()
   await initializeRoleModel(ctx, agent, null)

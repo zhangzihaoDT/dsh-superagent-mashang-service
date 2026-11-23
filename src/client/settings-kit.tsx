@@ -69,7 +69,7 @@ function SwitchRow({ label, hint, checked,
   </div>
 }
 type RoleModel = Settings['eval']['model']
-export function ModelField({ id, value, onChange }: { id: string; value: RoleModel; onChange: (next: RoleModel) => void }) {
+export function ModelField({ id, value, onChange, worker }: { id: string; value: RoleModel; onChange: (next: RoleModel) => void; worker?: boolean }) {
   const { t, call } = usePanel()
   const [catalog, setCatalog] = useState<ApiResponse<'GET models'>>()
   const [error, setError] = useState<string>()
@@ -80,7 +80,7 @@ export function ModelField({ id, value, onChange }: { id: string; value: RoleMod
     onChange(provider.trim() || model.trim() || effort.trim() ? { provider, model, ...effort ? { reasoningEffort: effort } : {} } : null)
   }
   const models = catalog?.groups.find(group => group.id === current.provider.trim())?.models ?? []
-  const fallback = catalog?.default
+  const fallback = (worker ? catalog?.workerDefault : undefined) ?? catalog?.default
   const input = (name: keyof typeof current, label: string, placeholder: string) => <Field label={label}>
     <Input list={`${id}-${name}s`} spellCheck={false} placeholder={placeholder} value={current[name]}
       onChange={event => set({ [name]: event.target.value })} />

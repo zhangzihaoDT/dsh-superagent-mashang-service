@@ -93,6 +93,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  modelPolicies:
+                    - provider: deepseek-account
+                      model: deepseek-flash
+                      thresholdRatio: 0.08
+                      retainTokens: 16384
+                      maxTokens: 2048
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

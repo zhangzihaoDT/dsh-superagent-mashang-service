@@ -111,7 +111,7 @@ async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}):
   runtime = new Runtime(ctx, testMachine({ stateDir: directory, ...machine }), restarts)
   return runtime
 }
-let deliveries: ReturnType<typeof vi.fn<(request: { sessionId: string; mode: 'queue' | 'steer'; id: string; text: string }) => void>>
+let deliveries: ReturnType<typeof vi.fn<(request: { sessionId: string; mode: 'queue' | 'steer' | 'park'; id: string; text: string }) => void>>
 const relays = (sessionId: string) => deliveries.mock.calls.map(([call]) => call).filter(call => call.sessionId === sessionId).map(call => {
   try { return JSON.parse(call.text) as Record<string, unknown> } catch { return { text: call.text } as Record<string, unknown> }
 })
@@ -186,6 +186,10 @@ beforeEach(async () => {
       agentCtx.reflect.provide('skills', { register: () => () => {} })
       agentCtx.reflect.provide('systemPrompt', { section: (spec: Section) => { sections.set(sessionId, spec); return () => {} } })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
+        append: (_target: 'next-step', message: UserMessage) => {
+          inbox.nextStep.push(message)
+          deliveries({ sessionId, mode: 'park', id: message.id, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
+        },
         // A pending message taken out, as DSH's inbox does by its id.
         remove: (id: string) => [inbox.nextTurn, inbox.nextStep].some(list => {
           const at = list.findIndex(message => message.id === id)
@@ -400,12 +404,18 @@ it('stops a ticket on a person\'s instruction for good, and resumes an ended one
   const other = await acceptedTicket(feishu('20', '@bot 修另一个'))
   await runTool(other.sessionId, 'orchestrator_report', { state: 'dropped', summary: 'not reproduced' })
   expect(runtime.store.tickets.get(other.ticket.id)!.ended).toBeDefined()
+  agents.get(other.sessionId)!.status = 'idle'
+  deliveries.mockClear()
   await receive(feishu('21', '我这边还能复现', { mentions: [], root_id: 'om_20', sender_id: 'ou_guest' }))
   await runtime.pump()
   const resumed = runtime.store.tickets.get(other.ticket.id)!
   expect(resumed.ended).toBeUndefined()
   expect(resumed.assignments).toHaveLength(2)
   expect(resumed.inputs.map(input => input.kind)).toContain('resumed')
+  const replay = deliveries.mock.calls.map(([call]) => call).filter(call => call.sessionId === other.sessionId)
+  expect(replay.map(call => call.mode)).toEqual(['park', 'park', 'steer'])
+  expect(JSON.parse(replay[0]!.text).previous_report.text).toBe('not reproduced')
+  expect(JSON.parse(replay[2]!.text).text).toBe('我这边还能复现')
 })
 
 it('tells live workers about policy changes instead of revoking them and restarts in-flight assessments', async () => {

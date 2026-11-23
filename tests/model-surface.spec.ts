@@ -111,16 +111,17 @@ async function start() {
     agentCtx.reflect.provide('skills', { register: (skill: Skill) => { registered.push(skill); return () => {} } })
     const section = (spec: { text: Section }) => { sections.set(sessionId, spec.text); return () => {} }
     agentCtx.reflect.provide('systemPrompt', { section })
+    const record = (message: UserMessage) => {
+      inputs.push({ sessionId, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
+    }
     const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
+      append: (_target: 'next-step', message: UserMessage) => { inbox.nextStep.push(message); record(message) },
       // A pending message taken out, as DSH's inbox does by its id.
       remove: (id: string) => [inbox.nextTurn, inbox.nextStep].some(list => {
         const at = list.findIndex(message => message.id === id)
         if (at >= 0) list.splice(at, 1)
         return at >= 0
       }) }
-    const record = (message: UserMessage) => {
-      inputs.push({ sessionId, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
-    }
     const deliver = (queue: UserMessage[]) => (message: UserMessage) => {
       queue.push(message); record(message); agents.get(sessionId)!.status = 'running'
     }

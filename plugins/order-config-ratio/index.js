@@ -114,7 +114,7 @@ export function apply(ctx, config) {
       '数据准备插件可用时，由它复用或创建本次分析所需的只读快照（refresh=true 时改为先执行受控生产刷新并绑定新快照，返回各表更新时间）；' +
       '关联 order_data 与 config_attribute、按 order_number 去重、聚合与质量检查；' +
       '返回占比、分母、缺失数、过滤规则、快照与来源。' +
-      '适用于“LS8 NEO 锁单五六座占比”“LS8 内饰占比”“CM3 动力类型占比”等问题。' +
+      '适用于“LS8 NEO 锁单五六座占比”“小F纯电与增程五六座占比”“LS8 内饰占比”等问题。' +
       'dimension 支持 seat_count、power_type、product_version、order_type，或配置属性名（内饰/外饰/轮毂/方向盘/已选等）。' +
       'refresh=true 会写生产数据且明显更慢，仅在用户明确要求刷新时使用。',
     parameters: {
@@ -131,6 +131,11 @@ export function apply(ctx, config) {
         type: 'string',
         description: '配置维度：seat_count（默认）、power_type、product_version、order_type，或配置属性名（内饰、外饰、轮毂、方向盘、已选、激光雷达等）。',
       },
+      group_by: {
+        type: 'string',
+        enum: ['power_type'],
+        description: '按动力类型拆分座位占比（dimension=seat_count），各动力独立计算分母，并列出代际明细。',
+      },
       refresh: {
         type: 'boolean',
         description: '是否先执行受控生产刷新（data_refresh_daily + data_refresh_config_attribute）并创建一致性快照。默认 false。',
@@ -145,7 +150,7 @@ export function apply(ctx, config) {
       },
       time_window: {
         type: 'string',
-        description: '可选时间窗口：since_launch（默认）、all、last_7_days、last_30_days、mtd、ytd。显式 start_date/end_date 优先。',
+        description: 'since_launch（默认）、since_launch_open（仅锁单：按各代上市监控开放时刻，排除内部测试单）、all、last_7_days、last_30_days、mtd、ytd。since_launch_open 可加 end_date，不接受 start_date。',
       },
       order_type: {
         type: 'string',
@@ -161,7 +166,7 @@ export function apply(ctx, config) {
       },
       snapshot_dir: {
         type: 'string',
-        description: '可选：直接指定快照目录（含 snapshot.json 或 order_data.parquet）。通常由数据准备插件或当前工单 analysisSnapshot 自动选择。',
+        description: '可选：指定快照目录。刷新后用 business_job 返回的 snapshot.directory（snapshot_path 则是清单文件）。',
       },
     },
     output: {
@@ -185,14 +190,16 @@ export function apply(ctx, config) {
         }
       }
       const businessRoot = resolveBusinessRoot(settings)
-      const definitionRoot = resolveDefinitionRoot(cwd, businessRoot)
+      // Launch monitor rules come from the business checkout that owns the refresh.
+      // Resumed ticket worktrees may predate both those rules and their import paths.
+      const definitionRoot = args.time_window === 'since_launch_open' ? businessRoot : resolveDefinitionRoot(cwd, businessRoot)
       // The data-preparation plugin owns snapshot reuse and creation. When it is
       // absent, query.py keeps its own snapshot discovery and refresh path.
       let prepared
       if (!args.refresh && !args.snapshot_dir) {
         const service = typeof ctx.get === 'function' ? ctx.get('dataPreparation') : undefined
         if (service?.ensure) {
-          const result = await service.ensure('order_config_ratio', { cwd, signal: exec.signal })
+          const result = await service.ensure('order_config_ratio', { cwd, definitionRoot, signal: exec.signal })
           if (result.status === 'incomplete' || !result.snapshot?.directory) {
             throw new Error((result.warnings ?? []).join('；') || '数据准备未完成')
           }
@@ -211,6 +218,7 @@ export function apply(ctx, config) {
         vehicle: args.vehicle,
         metric: args.metric || 'locked_orders',
         dimension: args.dimension || 'seat_count',
+        group_by: args.group_by || null,
         refresh: Boolean(args.refresh),
         start_date: args.start_date || null,
         end_date: args.end_date || null,

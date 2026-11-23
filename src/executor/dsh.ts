@@ -131,7 +131,7 @@ export const batchLine = (trigger: Trigger) => ({ trigger_id: trigger.id, from: 
 export const batchOf = (host: { store: Pick<Store, 'triggers'> }, ticket: Ticket): Trigger[] => ticket.origin.triggerIds
   .filter(id => id !== ticket.origin.triggerId).flatMap(id => host.store.triggers.get(id) ?? [])
 const RESUMED = 'This ticket ended earlier and the message that follows, on its thread, resumed it under the same mandate. If it asks for '
-  + 'more within the original scope, inspect the worktree, git history and PR state and continue; if it asks for work beyond that scope or '
+  + 'more within the original scope, continue from the last result. Inspect worktree, Git history and PR state when the request concerns code or a PR. If it asks for work beyond that scope or '
   + 'for another ticket, hand it back with orchestrator_trigger_handback and report dropped; if it needs nothing, such as thanks, '
   + 'report dropped without a message. Report ready when the follow-up is done. Do not repeat completed work.'
 const RETRIED = 'A person retried this ticket. Continue the assignment from the current worktree, git history and PR state.'
@@ -347,7 +347,15 @@ export class DshExecutor implements Executor {
     const message = inputMessage(input, trigger)
     if (message === undefined) return
     const text = message.length > ASSIGNMENT_CHARS ? JSON.stringify(capped(message, ASSIGNMENT_CHARS, inputResource(ticket.id, input.id))) : message
-    await this.host.sessions.prompt(workerSessionId(ticket.id), input.id, text, 'steer', live)
+    const paired = input.kind === 'resumed' && this.pendingResume(ticket)?.id === input.id
+    await this.host.sessions.prompt(workerSessionId(ticket.id), input.id, text, paired ? 'park' : 'steer', live)
+  }
+  /** A resume marker is context for a pending human trigger, which wakes the worker. */
+  private pendingResume(ticket: Ticket): Extract<TicketInput, { kind: 'resumed' }> | undefined {
+    const inputs = ticket.undelivered.map(id => ticket.inputs.find(item => item.id === id))
+    const resume = inputs.find(item => item?.kind === 'resumed')
+    return resume && inputs.some(item => item?.kind === 'trigger' && item.triggerId === resume.triggerId && fromPerson(item))
+      ? resume : undefined
   }
   /** Formats a trigger on `ticket` for the worker, including a preview of the replied-to message when the worker has not yet seen it. */
   private async triggerCard(ticket: Ticket, triggerId: string, note?: string): Promise<object | undefined> {
@@ -469,12 +477,18 @@ export class DshExecutor implements Executor {
     const card = told || !source ? undefined : await this.triggerCard(ticket, source.id)
     if (!current()) return
     const batch = told ? [] : batchOf(this.host, ticket).map(batchLine)
-    const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried })
+    const pending = this.host.store.tickets.get(ticket.id)
+    const resumed = pending && this.pendingResume(pending)
+    const previous = resumed ? ticket.assignments.at(-2) : undefined
+    const report = previous?.report
+    const prior = previous && report ? { previous_report: { state: report.state, at: report.at,
+      ...capped(report.summary, ASSIGNMENT_CHARS, `ticket/${ticket.id}/report/${previous.id}`) } } : {}
+    const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried, ...prior })
       : JSON.stringify({ ticket_id: ticket.id, title: ticket.title, ...(brief ? { assignment: brief } : {}),
         ...(read ? { assignment_chars: chars, assignment_read: read } : {}), ...(card ? { trigger: card } : {}),
-        ...(batch.length ? { batch } : {}), ...retried })
+        ...(batch.length ? { batch } : {}), ...retried, ...prior })
     const requestId = later ? `assignment:${ticket.id}:${assignment.id}` : first
-    await this.host.sessions.prompt(sessionId, requestId, text, 'queue',
+    await this.host.sessions.prompt(sessionId, requestId, text, resumed && agent.status === 'idle' ? 'park' : 'queue',
       () => { if (!current()) throw new Error('Launch authorization changed before worker delivery') },
       () => { this.host.engine.assignmentStarted(ticket.id, assignment.id) })
     this.host.engine.assignmentStarted(ticket.id, assignment.id)

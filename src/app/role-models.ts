@@ -11,11 +11,15 @@ export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<
   return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
 }
 
-/** Seed a role's configured model onto a brand-new session before its first request, leaving later manual or durable selections intact. */
-export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<void> {
+/** Seed a role's model onto a new session, or replace an inherited default when the deployment opts in. */
+export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null,
+  { replaceInherited = false } = {}): Promise<void> {
   if (!model) return
-  if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
+  const shouldKeepModel = () => (!replaceInherited && !!agent.session.requestHeader())
+    || agent.session.snapshotEvents().some(event => event.type === 'model/selection')
+  if (shouldKeepModel()) return
   const selected = await resolveRoleModel(ctx, model)
+  if (shouldKeepModel()) return
   // Avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
   agent.session.append('model/selection', selected)
   let initial = true

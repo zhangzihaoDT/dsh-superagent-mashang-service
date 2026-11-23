@@ -331,6 +331,8 @@ def resolve_vehicle(vehicle: str, bdef: dict) -> dict:
     key_map: dict[str, str] = {}
     for key in generation_keys:
         key_map[norm_text(key)] = key
+        for alias in (bdef.get("generation_terminology_mapping") or {}).get(key, []):
+            key_map[norm_text(alias)] = key
     # Friendly spellings that are not literal generation ids.
     key_map.update(
         {
@@ -351,7 +353,10 @@ def resolve_vehicle(vehicle: str, bdef: dict) -> dict:
     family_requested = any(token in raw for token in ("全系", "家族", "family"))
     family_key = None
 
-    if compact in key_map and not family_requested:
+    if compact in {"小f", "小f车", "小f全系", "小f家族"} and "LS8" in family_map:
+        family_key = family = "LS8"
+        keys = list(family_map[family])
+    elif compact in key_map and not family_requested:
         keys = [key_map[compact]]
         family = next(
             (name for name, groups in family_map.items() if keys[0] in groups),
@@ -1109,6 +1114,63 @@ def resolve_time_window(
     }
 
 
+LAUNCH_COLUMNS = ("store_name", "buyer_identity_no", "owner_identity_no", "intention_payment_time")
+
+
+def launch_lock_scope(request: dict, bdef: dict, root: Path, scoped: pd.DataFrame,
+                      vehicle: dict, metric: dict) -> tuple[pd.DataFrame, dict]:
+    """Apply the service's launch monitor rules separately to each generation."""
+    if metric["time_field"] != "lock_time" or request.get("start_date"):
+        raise QueryError("INVALID_WINDOW", "since_launch_open 仅支持锁单指标，且不能与 start_date 同用")
+    missing = set(LAUNCH_COLUMNS) - set(scoped.columns)
+    if missing:
+        raise QueryError("SCHEMA_MISMATCH", f"上市监控口径缺少字段：{', '.join(sorted(missing))}")
+    _ensure_definition_paths(root)
+    workspace = str(root / "workspace")
+    if workspace not in sys.path:
+        sys.path.insert(0, workspace)
+    try:
+        from utils.monitors.launch import resolve_launch_date, resolve_launch_open_from_data
+        from utils.orders.filters import flag_test_orders
+    except ImportError as exc:
+        raise QueryError("DEFINITION_IMPORT_FAILED", f"无法加载上市监控口径：{exc}") from exc
+
+    window = resolve_time_window(request, vehicle, metric, scoped)
+    scoped = scoped.loc[scoped["lock_time"].notna() & ~flag_test_orders(scoped, bdef)].copy()
+    scoped["intention_payment_time"] = pd.to_datetime(scoped["intention_payment_time"], errors="coerce")
+    starts = {}
+    periods = bdef.get("time_periods") or {}
+    for generation in vehicle["generation_keys"]:
+        launch = resolve_launch_date(periods, generation)
+        if launch is None:
+            raise QueryError("MISSING_LAUNCH_DATE", f"{generation} 没有已登记的上市日期")
+        starts[generation] = resolve_launch_open_from_data(scoped, generation, launch, bdef=bdef)
+    window.update(
+        label="各代际上市开放至今" if not request.get("end_date") else "各代际上市开放至指定日期",
+        basis="上市监控开放时刻；排除内部测试单",
+        start=display_ts(min(starts.values())),
+        start_ts=min(starts.values()),
+        generation_starts={key: display_ts(value) for key, value in starts.items()},
+    )
+    return scoped[scoped["lock_time"] >= scoped["generation"].map(starts)], window
+
+
+def seat_power_breakdown(scoped: pd.DataFrame, labels: pd.Series) -> list[dict]:
+    """Keep unclassified power rows visible and report the composition of mixed generations."""
+    breakdown = []
+    for power, orders in scoped.groupby("power_type", dropna=False):
+        groups, count, missing = aggregate_groups(labels.loc[orders.index], ["五座", "六座"], UNKNOWN_SEAT)
+        generations = []
+        for generation, subset in orders.groupby("generation"):
+            seats, total, unknown = aggregate_groups(labels.loc[subset.index], ["五座", "六座"], UNKNOWN_SEAT)
+            generations.append({"generation": generation, "denominator": total,
+                                "known_denominator": total - unknown, "missing": unknown, "groups": seats})
+        breakdown.append({"power_type": power if pd.notna(power) else UNKNOWN_POWER,
+                          "denominator": count, "known_denominator": count - missing, "missing": missing,
+                          "groups": groups, "generations": generations})
+    return breakdown
+
+
 # ---------------------------------------------------------------------------
 # Main query
 # ---------------------------------------------------------------------------
@@ -1123,6 +1185,8 @@ def run_query(request: dict) -> dict:
     definition_root = Path(request.get("definition_root") or business_root).expanduser().resolve()
     state_dir = Path(request["state_dir"]).expanduser() if request.get("state_dir") else None
     explicit_snapshot = Path(request["snapshot_dir"]).expanduser() if request.get("snapshot_dir") else None
+    if explicit_snapshot is not None and explicit_snapshot.name == "snapshot.json" and explicit_snapshot.is_file():
+        explicit_snapshot = explicit_snapshot.parent
     refresh_requested = bool(request.get("refresh"))
     max_age_hours = float(request.get("max_age_hours") or MAX_AGE_HOURS_DEFAULT)
 
@@ -1188,6 +1252,7 @@ def run_query(request: dict) -> dict:
 
     vehicle = resolve_vehicle(request.get("vehicle") or "", bdef)
     metric = resolve_metric(request.get("metric") or "locked_orders", metrics)
+    launch_open = request.get("time_window") == "since_launch_open"
 
     order_info = snapshot["datasets"].get("order_data")
     if not order_info:
@@ -1203,6 +1268,7 @@ def run_query(request: dict) -> dict:
         "order_type",
         metric["time_field"],
         "license_city",
+        *(LAUNCH_COLUMNS if launch_open else ()),
         *[item.get("field") for item in metric["extra_filters"] if item.get("field")],
     ]
     orders = read_orders(order_path, order_columns, vehicle["series_values"])
@@ -1242,7 +1308,10 @@ def run_query(request: dict) -> dict:
             generation_keys=vehicle["generation_keys"],
         )
 
-    time_window = resolve_time_window(request, vehicle, metric, scoped)
+    if launch_open:
+        scoped, time_window = launch_lock_scope(request, bdef, definition_root, scoped, vehicle, metric)
+    else:
+        time_window = resolve_time_window(request, vehicle, metric, scoped)
     scoped = scoped[
         (scoped[metric["time_field"]] >= time_window["start_ts"])
         & (scoped[metric["time_field"]] < time_window["end_ts"])
@@ -1302,6 +1371,9 @@ def run_query(request: dict) -> dict:
         semantics,
         vehicle["family"],
     )
+    group_by = request.get("group_by")
+    if group_by and (group_by != "power_type" or dimension["kind"] != "seat_count"):
+        raise QueryError("UNSUPPORTED_GROUPING", "group_by=power_type 仅支持座位数维度")
 
     if dimension["kind"] in {"seat_count", "power_type", "product_version"}:
         resolve_product_attributes = import_product_attributes(definition_root)
@@ -1313,7 +1385,7 @@ def run_query(request: dict) -> dict:
             # Version warnings only matter when the requested dimension uses
             # the version/power dictionary; a seat query should not inherit
             # unrelated "unclassified version" noise.
-            if dimension["kind"] in {"power_type", "product_version"}:
+            if group_by or dimension["kind"] in {"power_type", "product_version"}:
                 warnings.extend(attrs.warnings or [])
         except Exception as exc:
             raise QueryError("ATTRIBUTE_RESOLUTION_FAILED", f"无法按共享业务定义解析 product_name：{exc}") from exc
@@ -1552,6 +1624,7 @@ def run_query(request: dict) -> dict:
 
     # Build the human report after all numbers are final.
     filter_rules = build_filter_rules(vehicle, metric, time_window, request)
+    breakdown = seat_power_breakdown(scoped, labels) if group_by else None
     report = render_report(
         vehicle=vehicle,
         metric=metric,
@@ -1573,6 +1646,7 @@ def run_query(request: dict) -> dict:
         source_mix=source_mix,
         filter_rules=filter_rules,
         checks=checks,
+        power_breakdown=breakdown,
     )
 
     elapsed = round(time.perf_counter() - started, 3)
@@ -1603,6 +1677,7 @@ def run_query(request: dict) -> dict:
             "missing_share": missing_share,
             "coverage": coverage,
             "groups": groups,
+            **({"by_power_type": breakdown} if breakdown is not None else {}),
             "order_type_breakdown": order_type_counts,
             "table": [
                 {
@@ -1693,11 +1768,26 @@ def render_report(
     source_mix: dict,
     filter_rules: list[str] | None = None,
     checks: list[dict] | None = None,
+    power_breakdown: list[dict] | None = None,
 ) -> str:
     lines: list[str] = []
     lines.append(f"### {vehicle['display']} · {metric['key']} · {dimension['label']}")
     lines.append("")
-    if groups:
+    if power_breakdown is not None:
+        lines.extend(["| 动力 / 代际 | 总单数 | 五座（已知占比） | 六座（已知占比） | 未知座位 |",
+                      "|---|---:|---:|---:|---:|"])
+        def power_row(label: str, row: dict) -> str:
+            cells = {group["value"]: f"{fmt_int(group['count'])}（{pct(group['share'])}）"
+                     for group in row["groups"]}
+            return (f"| {label} | {fmt_int(row['denominator'])} | {cells.get('五座', '—')} | "
+                    f"{cells.get('六座', '—')} | {fmt_int(row['missing'])} |")
+        for row in power_breakdown:
+            lines.append(power_row(row["power_type"], row))
+            if len(row["generations"]) > 1:
+                for generation in row["generations"]:
+                    lines.append(power_row(f"↳ {generation['generation']}", generation))
+        lines.append("")
+    elif groups:
         lines.append("| " + dimension["label"] + " | 订单数 | 占比（已知） | 占比（全量） |")
         lines.append("|---|---:|---:|---:|")
         for group in groups:
@@ -1710,6 +1800,9 @@ def render_report(
     start_label = str(time_window["start"])[:10]
     end_label = str(time_window["end_exclusive"])[:10]
     lines.append(f"- 时间：{time_window['label']}（{start_label} ~ {end_label}，右开）")
+    if time_window.get("generation_starts"):
+        starts = " / ".join(f"{key} {value}" for key, value in time_window["generation_starts"].items())
+        lines.append(f"- 各代际开放时刻：{starts}")
     lines.append(f"- 指标：{metric['definition']}")
     lines.append(f"- 维度：{dimension['definition']}")
     if dimension["kind"] == "seat_count":
@@ -1773,7 +1866,9 @@ def build_filter_rules(vehicle: dict, metric: dict, time_window: dict, request: 
     rules = [
         f"series_group_logic ∈ {vehicle['generation_keys']}（{vehicle['rule']}）",
         f"{metric['time_field']} IS NOT NULL",
-        f"{metric['time_field']} >= {start_label} 00:00:00 AND < {end_label} 00:00:00",
+        (f"{metric['time_field']} >= 各代际开放时刻 AND < {end_label} 00:00:00；排除内部测试单"
+         if time_window.get("generation_starts")
+         else f"{metric['time_field']} >= {start_label} 00:00:00 AND < {end_label} 00:00:00"),
         "order_number 去重（保留首条）",
     ]
     for item in metric["extra_filters"]:

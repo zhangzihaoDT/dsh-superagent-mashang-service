@@ -27,7 +27,14 @@
 ```
 
 可选参数：`start_date`、`end_date`、`time_window`、`order_type`、
-`exclude_test_orders`、`city`、`snapshot_dir`。
+`exclude_test_orders`、`city`、`snapshot_dir`、`group_by`。
+
+对比小F纯电和增程时，传入 `vehicle: "小F"`、`dimension: "seat_count"`、
+`group_by: "power_type"`、`time_window: "since_launch_open"`。新窗口按各代际的
+上市开放时刻筛选锁单，并按上市监控规则剔除内部测试单。如需仅统计用户车，另设
+`order_type: "用户车"`。每种动力单独计算分母，混合代际时展开明细，便于区分
+全系纯电和 NEO 纯电。刷新由 Superagent 的 `business_job` 完成时，传入其
+`snapshot.directory` 作为 `snapshot_dir`。
 
 `dimension` 支持：
 
@@ -59,7 +66,7 @@
 `dataPreparation.ensure('order_config_ratio', { definitionRoot, cwd })`，把返回的
 `snapshot.directory` 作为 `snapshot_dir` 交给 `query.py`。`refresh=true` 或显式
 `snapshot_dir` 时跳过数据准备，保留原有的受控刷新与显式快照行为。
-插件缺失或准备失败时只记录 `data_prep.error` 并回退，不会阻断查询。
+数据准备插件缺失时由后端发现快照。插件存在但无法准备所需数据时，查询返回准备失败原因。
 
 ## 示例
 
