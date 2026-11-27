@@ -28,6 +28,14 @@ export class Intake extends EnginePart {
       return 'filtered'
     }
     this.repo.triggers.save(trigger)
+    if (this.options.routeExplicit && trigger.human && trigger.addressed) {
+      const primary = this.thread(trigger.threads[0]!)
+      const gate = this.policy().gate(trigger, primary, this.ticketsOnThread(primary))
+      if (gate.admissible && gate.strength === 'explicit' && this.options.routeExplicit(trigger)) {
+        this.emit('trigger.received', { triggerId: trigger.id, threads: trigger.threads.map(threadKey) })
+        return 'stored'
+      }
+    }
     const keys = trigger.threads.map(threadKey)
     // Track reached tickets and whether they were reached only via context threads (a ticket's own thread makes `context` false).
     const reached = new Map<string, { ticket: Ticket; context: boolean }>()

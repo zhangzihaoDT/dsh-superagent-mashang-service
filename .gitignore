@@ -1,9 +1,15 @@
 node_modules/
+.pnpm-store/
 lib/
 .artifacts/
-.env
 coverage/
 
+# Local credentials and environment
+.env
+.secrets/
+.lark-cli*/
+*.token
+*.tokens
 __pycache__/
 .DS_Store
 *.app/
@@ -21,7 +27,33 @@ credentials*.json
 credentials*.yaml
 .credentials.*
 .dsh/
+dsh-home/
+state/
+sessions/
+session-logs/
+logs/
+*.jsonl
+*.jsonl.*
+*.ndjson
 *.sqlite
 *.sqlite-*
+*.sqlite3
+*.sqlite3-*
 *.db
+*.db-*
 hosts.yml
+
+# Local business data, export and acceptance directories
+/data/
+/exports/
+/outputs/
+/production-data/
+/acceptance/
+/release-artifacts/
+*.parquet
+*.arrow
+*.feather
+*.csv
+*.tsv
+*.xlsx
+*.xls

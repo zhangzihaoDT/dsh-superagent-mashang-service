@@ -97,10 +97,12 @@ it('runs prepare commands in the background, side by side, while accepts, intake
   await waitUntil(() => prepares() === 2)
   // A Source loop's next message is stored at once, and a pass relays it while both prepare commands still run.
   const later = feishu('3', '@bot 修三')
-  expect(h.runtime.receive(later)).toBe('stored')
-  await h.runtime.pump()
-  expect(h.candidates()).toEqual([...first, later].map(trigger => trigger.id))
-  prepare.resolve()
+  try {
+    expect(h.runtime.receive(later)).toBe('stored')
+    await h.runtime.pump()
+    await waitUntil(() => h.candidates().includes(later.id))
+    expect(h.candidates()).toEqual([...first, later].map(trigger => trigger.id))
+  } finally { prepare.resolve() }
   await h.runtime.idle()
   expect(h.runtime.store.tickets.list().map(ticket => ticket.assignments.at(-1)!.state)).toEqual(['running', 'running'])
 })

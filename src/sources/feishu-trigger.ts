@@ -11,6 +11,7 @@ export const feishuChannel = (chatId: string, messageId: string, direct = false)
 const EventSchema = z.object({ message_id: z.string(), chat_id: z.string(), chat_type: z.enum(['p2p', 'group']),
   sender_id: z.string(), sender_type: z.enum(['user', 'bot']), content: z.string(), create_time: z.string(),
   mentions: z.array(z.object({ id: z.string(), key: z.string().optional(), name: z.string().optional() })).default([]),
+  msg_type: z.string().optional(), message_type: z.string().optional(),
   root_id: z.string().optional(), parent_id: z.string().optional(), thread_id: z.string().optional(), message_app_link: z.url().optional() })
 export type FeishuEvent = z.infer<typeof EventSchema>
 export const feishuThreadId = (chatId: string, rootId: string | undefined, messageId: string): string => `${chatId}:${rootId ?? messageId}`
@@ -28,18 +29,30 @@ export function feishuTime(value: string): string {
   return new Date(time).toISOString()
 }
 /** Converts a normalized Feishu event into a Trigger, returning undefined for messages sent by the bot itself. */
-export function feishuTrigger(input: unknown, botId: string, botAppId: string): Trigger | undefined {
+export function feishuTrigger(input: unknown, botId: string, botAppId: string, botName?: string): Trigger | undefined {
   const event = EventSchema.parse(input)
   if (event.sender_id === botId || event.sender_id === botAppId) return
   const direct = event.chat_type === 'p2p'
   const mentioned = event.mentions.some(mention => mention.id === botId || mention.id === botAppId)
+  const type = event.msg_type ?? event.message_type
+  const addressedMentions = event.mentions.filter(mention => mention.id === botId || mention.id === botAppId)
+  const directive = event.content.trimStart()
+  const leadingKey = addressedMentions.find(mention => mention.key && directive.startsWith(mention.key))?.key
+  // The live CLI can expand mention tokens before emitting the text. Only a verified bot mention can supply a display prefix.
+  const leadingName = addressedMentions.flatMap(mention => [mention.name, botName])
+    .filter((name): name is string => !!name)
+    .map(name => `@${name}`)
+    .find(prefix => directive.startsWith(prefix) && /^(?:\s|$)/u.test(directive.slice(prefix.length)))
+  const leadingBot = leadingKey ?? leadingName
+  const taskDirectiveText = leadingBot ? directive.slice(leadingBot.length).trimStart() : undefined
   const thread = feishuThreadId(event.chat_id, event.root_id, event.message_id)
   return { id: feishuTriggerId(event.message_id), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
     actor: { source: SOURCE, id: event.sender_id }, human: event.sender_type === 'user',
     ...(direct ? { addressed: 'direct' as const } : mentioned ? { addressed: 'mention' as const } : {}),
     at: feishuTime(event.create_time), text: withMentionNames(event.content, event.mentions),
     channel: feishuChannel(event.chat_id, event.message_id, direct), ...(event.message_app_link ? { url: event.message_app_link } : {}),
-    meta: { chatId: event.chat_id, messageId: event.message_id, direct, mentioned, ...(event.root_id ? { rootId: event.root_id } : {}),
+    meta: { chatId: event.chat_id, messageId: event.message_id, direct, mentioned, ...(type && type !== 'text' ? { attachment: true } : {}),
+      ...(taskDirectiveText ? { taskDirectiveText } : {}), ...(event.root_id ? { rootId: event.root_id } : {}),
       ...(event.parent_id ? { parentId: event.parent_id } : {}), ...(event.thread_id ? { threadId: event.thread_id } : {}) } }
 }
 export const feishuParent = (trigger: Trigger): string | undefined =>
@@ -54,7 +67,7 @@ export function feishuRef(trigger: Trigger): FeishuRef | undefined {
 export const HistoricalMessageSchema = z.looseObject({
   message_id: z.string(), chat_id: z.string(), create_time: z.string(),
   root_id: z.string().optional(), parent_id: z.string().optional(), thread_id: z.string().optional(),
-  deleted: z.boolean().optional(), message_app_link: z.string().optional(),
+  deleted: z.boolean().optional(), msg_type: z.string().optional(), message_app_link: z.string().optional(),
   sender: z.looseObject({ id: z.string().default(''), sender_type: z.string() }),
   body: z.looseObject({ content: z.string() }).optional(),
   mentions: z.array(z.looseObject({ id: z.string(), key: z.string().optional(), name: z.string().optional() })).optional(),
@@ -73,7 +86,7 @@ export function historyText(message: HistoricalMessage): string {
 }
 export function historyEvent(message: HistoricalMessage, chatId: string, direct: boolean): unknown {
   return { message_id: message.message_id, chat_id: chatId, chat_type: direct ? 'p2p' : 'group', create_time: message.create_time,
-    sender_id: message.sender.id, sender_type: message.sender.sender_type === 'user' ? 'user' : 'bot', content: historyText(message),
+    sender_id: message.sender.id, sender_type: message.sender.sender_type === 'user' ? 'user' : 'bot', content: historyText(message), msg_type: message.msg_type,
     mentions: message.mentions ?? [], root_id: message.root_id, parent_id: message.parent_id, thread_id: message.thread_id,
     message_app_link: message.message_app_link }
 }
@@ -84,6 +97,6 @@ export function historyEvent(message: HistoricalMessage, chatId: string, direct:
 export function topicEvent(message: FeishuMessage, chatId: string, direct: boolean, root: string): unknown {
   return { message_id: message.message_id, chat_id: chatId, chat_type: direct ? 'p2p' : 'group', create_time: message.create_time,
     sender_id: message.sender.open_bot_id ?? message.sender.id, sender_type: message.sender.sender_type === 'user' ? 'user' : 'bot',
-    content: message.content ?? '', mentions: message.mentions ?? [], parent_id: message.parent_id, thread_id: message.thread_id,
+    content: message.content ?? '', msg_type: message.msg_type, mentions: message.mentions ?? [], parent_id: message.parent_id, thread_id: message.thread_id,
     root_id: message.root_id ?? (message.message_id === root ? undefined : root), message_app_link: message.message_app_link }
 }

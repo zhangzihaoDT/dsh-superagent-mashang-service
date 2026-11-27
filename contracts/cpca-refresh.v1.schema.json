@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mashang-data.cpca.refresh result v1",
+  "type": "object",
+  "required": ["official_check", "deferred_month_ends"],
+  "properties": {
+    "capability_id": {"const": "mashang-data.cpca.refresh"},
+    "deferred_month_ends": {"type": "array", "items": {"type": "string", "format": "date"}, "uniqueItems": true},
+    "official_check": {
+      "type": "object",
+      "required": ["list_url", "pages", "checked_at", "anchor_article_id", "latest_listed_period_end"],
+      "properties": {
+        "list_url": {"type": ["string", "null"], "format": "uri"},
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["url", "sha256", "article_count"],
+            "properties": {
+              "url": {"type": "string", "format": "uri"},
+              "sha256": {"$ref": "#/$defs/sha256"},
+              "article_count": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "checked_at": {"type": ["string", "null"], "format": "date-time"},
+        "anchor_article_id": {"type": ["string", "null"], "pattern": "^[0-9]+$"},
+        "latest_listed_period_end": {"$ref": "#/$defs/nullableDate"}
+      }
+    },
+    "error": {
+      "type": ["object", "null"],
+      "required": ["code", "stage", "message"],
+      "properties": {
+        "code": {"enum": ["refresh_failed", "deadline_exceeded"]},
+        "stage": {
+          "enum": [
+            "lock",
+            "recovery",
+            "baseline",
+            "official_check",
+            "archive",
+            "ingest",
+            "build_export",
+            "publish"
+          ]
+        },
+        "message": {"type": "string", "minLength": 1}
+      }
+    },
+    "conflicts": {"$ref": "#/$defs/conflicts"}
+  },
+  "allOf": [
+    {"$ref": "#/$defs/receipt"},
+    {
+      "if": {"properties": {"status": {"enum": ["updated", "no_new_data"]}}},
+      "then": {
+        "properties": {
+          "source": {
+            "oneOf": [
+              {
+                "properties": {
+                  "origin": {"const": "official"},
+                  "article_id": {"type": "string", "pattern": "^[0-9]+$"},
+                  "published_date": {"type": "string"}
+                }
+              },
+              {
+                "properties": {"origin": {"enum": ["wechat", "markdown"]}, "article_id": {"type": "null"}}
+              }
+            ]
+          },
+          "official_check": {
+            "properties": {
+              "list_url": {"type": "string"},
+              "checked_at": {"type": "string"},
+              "anchor_article_id": {"type": "string"},
+              "latest_listed_period_end": {"type": "string"},
+              "pages": {"minItems": 1}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "failed"}}},
+      "then": {"properties": {"error": {"properties": {"code": {"const": "refresh_failed"}}}}}
+    }
+  ],
+  "$defs": {
+    "nullableDate": {"type": ["string", "null"], "format": "date"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "source": {
+      "type": "object",
+      "required": ["publisher", "origin", "article_id", "title", "url", "published_at", "published_date"],
+      "properties": {
+        "publisher": {"const": "CPCA"},
+        "origin": {"type": ["string", "null"]},
+        "article_id": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"], "format": "uri"},
+        "published_at": {"type": ["string", "null"]},
+        "published_date": {"$ref": "#/$defs/nullableDate"}
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "capability_id",
+        "schema_version",
+        "request_id",
+        "status",
+        "edition_before",
+        "edition_after",
+        "latest_edition",
+        "data_through",
+        "source",
+        "edition_count",
+        "canonical_export_path",
+        "sha256",
+        "started_at",
+        "finished_at",
+        "elapsed_ms",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {"const": "1.0"},
+        "request_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+        "status": {"enum": ["updated", "no_new_data", "failed", "timeout"]},
+        "edition_before": {"$ref": "#/$defs/nullableDate"},
+        "edition_after": {"$ref": "#/$defs/nullableDate"},
+        "latest_edition": {"$ref": "#/$defs/nullableDate"},
+        "data_through": {"$ref": "#/$defs/nullableDate"},
+        "source": {"oneOf": [{"$ref": "#/$defs/source"}, {"type": "null"}]},
+        "edition_count": {"type": ["integer", "null"], "minimum": 1},
+        "canonical_export_path": {"enum": ["exports/cpca/briefing.v1.json", null]},
+        "sha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "elapsed_ms": {"type": "integer", "minimum": 0},
+        "capability_id": {"type": "string"},
+        "error": {
+          "type": ["object", "null"],
+          "required": ["code", "stage", "message"],
+          "properties": {
+            "code": {"type": "string", "minLength": 1},
+            "stage": {"type": "string", "minLength": 1},
+            "message": {"type": "string", "minLength": 1}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["updated", "no_new_data"]}}},
+          "then": {
+            "properties": {
+              "edition_before": {"type": "string"},
+              "edition_after": {"type": "string"},
+              "latest_edition": {"type": "string"},
+              "data_through": {"type": "string"},
+              "edition_count": {"type": "integer"},
+              "canonical_export_path": {"type": "string"},
+              "sha256": {"type": "string"},
+              "error": {"type": "null"},
+              "source": {"type": "object"}
+            }
+          },
+          "else": {"properties": {"error": {"type": "object"}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "timeout"}}},
+          "then": {"properties": {"error": {"properties": {"code": {"const": "deadline_exceeded"}}}}}
+        }
+      ]
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["article_type", "period_end", "source_url", "differences"],
+        "properties": {
+          "article_type": {"const": "weekly_market_scan"},
+          "period_end": {"type": "string", "format": "date"},
+          "source_url": {"type": ["string", "null"], "format": "uri"},
+          "differences": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["metric", "field", "incoming", "canonical"],
+              "properties": {
+                "metric": {"type": "string"},
+                "field": {"type": "string"},
+                "incoming": {"type": ["number", "string"]},
+                "canonical": {"type": ["number", "string"]}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

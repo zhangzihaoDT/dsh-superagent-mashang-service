@@ -171,7 +171,9 @@ Failures retry with exponential backoff. Throwing `Later` defers work without co
 
 | Kind | Handler | Does | At once | Retry |
 | --- | --- | --- | --- | --- |
-| `assessment` | MasterAssessor | Steers an Eval's candidate card into the main Session's turn, then tells the Engine it was delivered, which starts the Eval's deadline | 4, none while paused | 2 s doubling to 60 s |
+| `assessment` | MasterAssessor | Runs Decision for eligible standalone requests. Hands Native Path and other native admissions to the main Session and starts the Eval's deadline after delivery | 4, none while paused | 2 s doubling to 60 s |
+| `businessJob` | BusinessJobRoute | Dispatches a validated Fast Path request after checking current Source authorization and delivers the result through Outbox | 1, held while paused | A busy runner defers dispatch. A recorded result is reused by request ID |
+| `cpca` | BusinessJobRoute | Resumes CPCA effects queued by an earlier version | 1, held while paused | Existing CPCA lock and replay rules |
 | `launch` | DshExecutor | Launches a pending Assignment: prepare command, Executor Session, assignment message | The free worker slots, none while paused | A passing failure of the model provider or the network runs again after 5 s doubling to 300 s, three times; any other failure, and a failed prepare command, fails its Ticket. One held by a pause or by full worker slots tries again after 5 s |
 | `delivery` | DshExecutor | Hands a Ticket's waiting Inputs to its running Assignment, in order | 4, none while paused | 2 s doubling to 60 s; one that waits for a worker slot tries again after 2 s |
 | `relay` | Sessions | Steers a worker's report or question, or a person's follow-up, into the main Session's turn | 1, in queue order | 2 s doubling to 60 s |
@@ -317,6 +319,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/index.ts` | The core's exports |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/business-jobs.ts` | The controlled production job path: the registered `data_refresh_daily` job, the production checkout, Source-allowlist authorization, direct execution, detached run and recovery of a settled service record |
+| `src/app/managed-projects.ts` | Host-side production checkout registry and CPCA Capability grants |
+| `src/app/cpca-intent.ts`, `business-job-route.ts` | Local parameter validation and allowlist-authorized dispatch through the durable queue |
+| `src/app/cpca-capabilities.ts` | Offline v1 receipt validation and byte-level Knbase to Data handoff |
+| `src/app/cpca-briefing.ts`, `cpca-cli.ts` | Cross-project CPCA runner, audit and review handling, and explicit operator CLI |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
@@ -338,7 +344,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
 | `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
+| `src/app/task-plans.ts`, `task-planning.ts`, `luna-decision.ts` | Registered Job choices, Luna and DeepSeek classification, native handoff, and route telemetry |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
+| `src/app/decision-experiment.ts`, `decision-experiment-dsh.ts` | Offline paired admission evaluation, the System One client, and the one-shot DSH baseline adapter |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
 | `src/app/source-context.ts` | `sourceContextOf`: each Source kind's `SourceContext` |
 | `src/app/links.ts` | `sourceLink`, the page of a Trigger's message, and `candidateCard` |
@@ -418,6 +426,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
+| `tests/task-plans.spec.ts` | Natural-language routing, privacy projection, and quota, fallback and Engine integration |
+| `tests/decision-experiment.spec.ts` | The System One wire contract, paired scoring and separation of model inputs from reference labels |
 | `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |
 | `tests/bundle-patch.spec.ts` | The bundle's patch, read as DeepSeek Harness reads it, and the agent preset of Executor Sessions it defines |
 | `tests/effects.spec.ts` | The effect queue: coalescing, limits, retries with backoff, health and shutdown |
@@ -434,6 +444,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/runtime.spec.ts` | The whole application on a simulated DeepSeek Harness host, through tools and HTTP |
 | `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, and the shapes and checks of the other main Session tools |
 | `tests/business-jobs.spec.ts` | The controlled production job: explicit authorization, allowlisted direct execution, refusal of inferred/unauthorized/unknown jobs, status recovery and the detached launcher |
+| `tests/cpca-briefing.spec.ts` | Cross-project roots and environment, data attestation, deterministic Source routing, status mapping, review, deduplication and timeout handling |
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
 | `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |
@@ -616,9 +627,22 @@ Most built-in instructions live in `prompts/*.md`, with one sentence per line jo
 
 `tests/model-surface.spec.ts` checks these surfaces for drift. [004 Prompts](004-prompts.md) explains the team's editable parts.
 
+## Managed business projects
+
+GitHub Source, repository reads and Ticket worktrees continue to use the repository resolved by Deployment. The host-side managed project registry binds `mashang-knbase`, `mashang-data`, and `mashang-service` to their own Git checkouts, runtimes and fixed capabilities. Knbase and Data default to siblings of the Service production root. Business Jobs consume these registrations. Source subscriptions and Ticket workspace access remain governed by Deployment.
+
+After Source intake and explicit admission, a registered Job command can go straight to local validation. Eligible standalone natural-language requests reach Decision before native candidate delivery. Luna and the DeepSeek Flash fallback classify against the same Job catalog and can choose either execution path.
+
+- **Fast Path.** The host checks the Source allowlist and validates parameters locally. It commits the decision and durable `businessJob` effect in the same transaction. The effect rechecks authorization, runs the registered Job, and delivers its structured result through Outbox. The Job runner owns execution and the Fast Path starts zero Worker Sessions.
+- **Native Path.** The main Session handles admission and routing, then the existing Ticket and Worker lifecycle runs the task through the Harness Agent Loop. Context-dependent and proactive requests also follow native admission.
+
+The audit records model attempts, fallback reasons, and execution paths separately. Clarification, refusal, and unavailable decisions are outcomes. Historical offline A/B evaluation is available as a development tool.
+
+Official CPCA requests invoke Data refresh. WeChat requests invoke Knbase first and hand verified Markdown bytes to Data ingest. Data owns period identification, standardization and Canonical Export publication. The host verifies the upstream receipts and source fingerprints, retains a private read-only snapshot and gives Service that exact snapshot and the resolved edition via its registered adapter CLI. The parent records child identifiers, artifact lineage and each capability outcome. Service retains candidate and formal artifacts for manual review and delivery.
+
 ## Configuration reload
 
-Every plugin configuration key except `stateDir` is volatile. The panel's Deployment settings and DeepSeek Harness's Plugin Manager edit them through DeepSeek Harness's configuration form; the host writes `cordis.patch.yml` and updates the values in place, and dsh-superagent reads each limit when it uses it, so a change applies without a restart.
+The prompt and admission context limits are volatile. The host writes `cordis.patch.yml` and updates those values in place. The plugin reloads for changes to the state directory, worker model default, or Luna preference.
 
 A settings save that changes a Source field setup reads, such as an account's CLI, and any save while setup waits, restarts dsh-superagent. DeepSeek Harness's settings service does not serve the entry during that restart, so after its own restart dsh-superagent asks it to read the entry again, and an open form becomes editable again.
 

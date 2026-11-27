@@ -2,9 +2,9 @@
   "name": "dsh-superagent",
   "author": "DeepSeek Harness Team <team@dsh.dev>",
   "license": "MIT",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A proactive agent for one GitHub repository, as a DSH (DeepSeek Harness) bundle: it listens to GitHub and optionally Feishu, evaluates requests under a Policy, turns authorized ones into Tickets, and executes each in its own DSH Session.",
+  "description": "A DeepSeek Harness bundle that routes authorized GitHub and Feishu requests to registered Business Jobs or native Ticket and Worker Sessions.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -24,6 +24,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "README.md",
+    "CHANGELOG.md",
+    "contracts",
     "prompts",
     "skills",
     "scripts/probe-dataset.py"
@@ -57,6 +59,7 @@
   },
   "packageManager": "pnpm@11.7.0",
   "dependencies": {
+    "ajv": "8.20.0",
     "proper-lockfile": "4.1.2",
     "zod": "4.4.3"
   },

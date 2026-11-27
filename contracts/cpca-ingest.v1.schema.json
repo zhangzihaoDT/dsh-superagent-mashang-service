@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mashang-data.cpca.ingest result v1",
+  "$ref": "cpca-refresh.v1.schema.json#/$defs/receipt",
+  "required": ["input_source", "input_file", "input_edition", "conflicts"],
+  "properties": {
+    "capability_id": { "const": "mashang-data.cpca.ingest" },
+    "input_source": {
+      "type": "object",
+      "required": ["source_type", "url", "title", "published_at"],
+      "properties": {
+        "source_type": { "enum": ["wechat", "markdown"] },
+        "url": { "type": ["string", "null"], "format": "uri" },
+        "title": { "type": ["string", "null"], "minLength": 1 },
+        "published_at": { "type": ["string", "null"] }
+      }
+    },
+    "input_file": {
+      "type": ["object", "null"],
+      "required": ["name", "size_bytes", "sha256"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "size_bytes": { "type": "integer", "minimum": 1, "maximum": 8388608 },
+        "sha256": { "$ref": "cpca-refresh.v1.schema.json#/$defs/sha256" }
+      }
+    },
+    "input_edition": {
+      "type": ["object", "null"],
+      "required": [
+        "article_type", "period_start", "period_end", "period_kind", "article_start", "article_end"
+      ],
+      "properties": {
+        "article_type": { "const": "weekly_market_scan" },
+        "period_start": { "type": "string", "format": "date" },
+        "period_end": { "type": "string", "format": "date" },
+        "period_kind": { "enum": ["month_to_date", "month"] },
+        "article_start": { "type": "string", "format": "date" },
+        "article_end": { "type": "string", "format": "date" }
+      }
+    },
+    "conflicts": { "$ref": "cpca-refresh.v1.schema.json#/$defs/conflicts" },
+    "error": {
+      "properties": {
+        "code": { "enum": ["ingest_failed", "period_conflict", "deadline_exceeded"] },
+        "stage": { "enum": ["lock", "recovery", "baseline", "input", "archive", "ingest", "build_export", "publish"] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "enum": ["updated", "no_new_data"] } } },
+      "then": {
+        "properties": {
+          "input_source": { "properties": { "title": { "type": "string" } } },
+          "input_file": { "type": "object" },
+          "input_edition": { "type": "object" },
+          "conflicts": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "failed" } } },
+      "then": {
+        "properties": { "error": { "properties": { "code": { "enum": ["ingest_failed", "period_conflict"] } } } }
+      }
+    },
+    {
+      "if": { "properties": { "conflicts": { "minItems": 1 } } },
+      "then": {
+        "properties": {
+          "status": { "const": "failed" },
+          "input_edition": { "type": "object" },
+          "error": { "properties": { "code": { "const": "period_conflict" } } }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "error": { "type": "object", "properties": { "code": { "const": "period_conflict" } } }
+        }
+      },
+      "then": { "properties": { "conflicts": { "minItems": 1 } } }
+    }
+  ]
+}

@@ -12,6 +12,8 @@ export interface OutboxHost {
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
   readonly commands: Commands
   paused(): boolean
+  resultFooter?(ticketId: string): string
+  delivered?(message: OutboundMessage): void
 }
 
 /**
@@ -26,7 +28,14 @@ export class Outbox implements OutboxPort {
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
     // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
+    if (message.kind === 'reply' && message.channel.source === 'feishu') {
+      checkedImText(message.text)
+      const footer = message.result && message.ticketId ? this.host.resultFooter?.(message.ticketId) : undefined
+      if (footer) {
+        const text = `${message.text}\n\n${footer}`
+        try { checkedImText(text); message = { ...message, text } } catch { /* Preserve results already at the message limit. */ }
+      }
+    }
     const { store, effects } = this.host
     store.atomic(() => { if (store.receipts.add(message)) effects.enqueue('reply', message.id, {}) })
   }
@@ -47,6 +56,9 @@ export class Outbox implements OutboxPort {
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     const result = await sources.send(receipt, commands)
     if (result === 'waiting') throw new Later('The Source is not installed')
-    store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
+    store.atomic(() => {
+      store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
+      if (result === 'sent') this.host.delivered?.(receipt)
+    })
   }
 }

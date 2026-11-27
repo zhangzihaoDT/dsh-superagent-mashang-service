@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
+import { cpcaNaturalParams } from '../src/app/cpca-intent.ts'
+import { BusinessJobs } from '../src/app/business-jobs.ts'
+import { GO_USAGE_ENDPOINT, LUNA_DECISION, SYSTEM_ONE_ENDPOINT } from '../src/app/luna-decision.ts'
+import { routeChoices, type RouteChoice } from '../src/app/task-plans.ts'
+import { key } from '../src/core/index.ts'
+import { KV } from '../src/kv.ts'
+import { feishu, startRuntime } from './fixtures/host.ts'
+
+const article = 'https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ'
+const original = '根据下面这篇乘联分会文章，更新全国乘用车市场零售数据，并按照之前的固定模板准备本期市场零售简报。如果数据已经是最新的，就使用现有数据进行简报预检。不要生成图片，不要正式发布。\n' + article
+const open = '为什么 LS8 最近锁单下降？结合现有数据调查可能的原因。'
+const params = { mode: 'refresh', date: 'latest', url: article, preflight_if_current: true }
+const fixture = async (choice: RouteChoice, failure?: 'http' | 'invalid' | 'quota') => {
+  vi.stubEnv('OPENCODE_API_KEY', 'fixture-only')
+  const fetch = vi.fn(async (url: string, _request?: RequestInit) => {
+    if (url === GO_USAGE_ENDPOINT) return Response.json({ usage: Object.fromEntries(['rolling', 'weekly', 'monthly'].map(id => [id, {
+      status: failure === 'quota' ? 'rate-limited' : 'ok', percent: failure === 'quota' ? 100 : 20,
+      resetsAt: new Date(Date.now() + 60_000).toISOString(),
+    }])) })
+    if (failure === 'http') return new Response('', { status: 503 })
+    return Response.json({ model: LUNA_DECISION, answers: { route: { type: 'choice', choice: failure === 'invalid' ? 'unregistered' : choice,
+      probabilities: Object.fromEntries(Object.keys(routeChoices).map(id => [id, Number(id === choice)])), confidence: 1 } },
+      usage: { input_tokens: 19, output_tokens: 0, opencode: { billing_source: 'go', allowance: 0.0001, tokens: { cache_read: 2 } } } })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const run = vi.spyOn(CpcaBriefing.prototype, 'run').mockImplementation(async (input, id, requester) => ({
+    job: 'cpca-weekly-briefing', run_id: id, requested_by: requester, params: input, status: 'preflight_passed',
+    service_outcome: 'preflight_passed', started_at: new Date().toISOString(), finished_at: new Date().toISOString(), steps: [],
+  }))
+  const host = await startRuntime(undefined, { lunaGoOnly: true, decision: choice })
+  return { host, fetch, run }
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
+
+describe('unified decision paths', () => {
+  it.each([undefined, 'http', 'invalid', 'quota'] as const)('routes CPCA with Luna condition %s and never launches a worker', async failure => {
+    const { host, fetch, run } = await fixture('cpca-weekly-briefing', failure)
+    try {
+      const trigger = feishu('p5-cpca', original, { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      const plan = host.runtime.store.get(KV.taskPlans.route(trigger.id))
+      expect(plan).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued', jobResult: { runId: trigger.id, status: 'preflight_passed' },
+        decidedAt: expect.any(String), completedAt: expect.any(String), deliveredAt: expect.any(String) })
+      expect(plan).toMatchObject(failure ? { fallback: { http: 'http_503', invalid: 'invalid_choice', quota: 'quota_limited' }[failure],
+        attempts: [{ model: LUNA_DECISION, calls: failure === 'quota' ? 0 : 1 }, { model: 'deepseek-flash', calls: 1, usage: { input: 8, output: 2, cache: 3 } }] }
+        : { attempts: [{ model: LUNA_DECISION, calls: 1, usage: { input: 19, output: 0 } }] })
+      expect(host.stream).toHaveBeenCalledTimes(failure ? 1 : 0)
+      expect(run).toHaveBeenCalledExactlyOnceWith(params, trigger.id, expect.any(String), expect.anything(),
+        expect.objectContaining({ trigger_id: trigger.id, message_id: trigger.meta.messageId }))
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.candidates()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+      const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
+      expect(reply).toMatchObject({ status: 'sent', text: expect.stringContaining('Fast Path') })
+      expect(reply?.text).not.toContain('方案')
+      const call = fetch.mock.calls.find(([url]) => url === SYSTEM_ONE_ENDPOINT)?.[1]
+      if (failure !== 'quota') {
+        const body = JSON.parse(String(call?.body))
+        expect(body.state).toContain('简报预检')
+        expect(body.state).not.toContain(article)
+        expect(body.questions.route.criteria).toEqual(routeChoices)
+      }
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(run).toHaveBeenCalledOnce()
+    } finally { await host.stop() }
+  })
+
+  it.each([undefined, 'http'] as const)('hands open requests to Native Path under Luna condition %s', async failure => {
+    const { host, run } = await fixture('native', failure)
+    try {
+      const trigger = feishu('p5-open', open, { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(host.candidates()).toEqual([trigger.id])
+      const plan = host.runtime.store.get(KV.taskPlans.route(trigger.id))
+      expect(plan).toMatchObject({ path: 'native' })
+      expect(plan).toMatchObject(failure ? { fallback: 'http_503', attempts: [{ model: LUNA_DECISION }, { model: 'deepseek-flash', calls: 1 }] }
+        : { attempts: [{ model: LUNA_DECISION, calls: 1 }] })
+      await host.route({ kind: 'accept', trigger_id: trigger.id, title: open, worktree_name: 'order-analysis', acknowledgement: '收到。' })
+      await host.runtime.idle()
+      const [ticket] = host.runtime.store.tickets.list()
+      expect(host.relays('worker-' + ticket?.id)).not.toEqual([])
+      expect(run).not.toHaveBeenCalled()
+    } finally { await host.stop() }
+  })
+
+  it('runs explicit registered jobs with no decision model and keeps their replies idempotent', async () => {
+    const { host, fetch, run } = await fixture('native')
+    const refresh = vi.spyOn(BusinessJobs.prototype, 'executeTrigger').mockResolvedValue({ runId: 'service-run', status: 'success' })
+    try {
+      const explicit = feishu('p5-explicit', '/job cpca-weekly-briefing mode=refresh preflight_if_current=true url=' + article)
+      const service = feishu('p5-service', '/job data-refresh-config-attribute')
+      for (const trigger of [explicit, service, explicit, service]) host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(fetch).not.toHaveBeenCalled()
+      expect(host.stream).not.toHaveBeenCalled()
+      expect(run).toHaveBeenCalledOnce()
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(host.runtime.store.get(KV.taskPlans.route(explicit.id))).toMatchObject({ path: 'fast', attempts: [] })
+      expect(host.runtime.store.get(KV.taskPlans.route(service.id))).toMatchObject({ path: 'fast', attempts: [], jobResult: { runId: 'service-run' } })
+      expect(host.runtime.store.tickets.list()).toEqual([])
+    } finally { await host.stop() }
+  })
+
+  it('asks for missing parameters after a valid fallback decision and performs no business operation', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing', 'http')
+    try {
+      const trigger = feishu('p5-missing', original.split('\n')[0]!, { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(run).not.toHaveBeenCalled()
+      expect(host.candidates()).toEqual([])
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ outcome: 'clarification', fallback: 'http_503' })
+      expect(host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))?.text).toContain('公众号原文链接')
+    } finally { await host.stop() }
+  })
+
+  it('settles unavailable when both classifiers fail, without handing the request to a worker', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing', 'http')
+    host.stream.mockImplementationOnce(async function* () {
+      yield { type: 'text-delta', text: 'invented-job' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    try {
+      const trigger = feishu('p5-unavailable', original, { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ outcome: 'unavailable',
+        attempts: [{ error: 'http_503' }, { error: 'invalid_response' }] })
+      expect(host.candidates()).toEqual([])
+      expect(run).not.toHaveBeenCalled()
+    } finally { await host.stop() }
+  })
+
+  it('derives CPCA arguments locally and never converts a ban on writes into refresh', () => {
+    expect(cpcaNaturalParams(original)).toEqual({ params })
+    expect(cpcaNaturalParams('不更新 CPCA 数据，只做简报预检。')).toEqual({ params: { mode: 'dry-run', date: 'latest' } })
+    expect(cpcaNaturalParams('请解释如何更新 CPCA 数据。')).toEqual({})
+    expect(cpcaNaturalParams('更新 CPCA 数据并发布海报。')).toEqual({})
+    expect(cpcaNaturalParams(original.replace(article, 'https://not-wechat.example/test'))).toEqual({})
+  })
+})

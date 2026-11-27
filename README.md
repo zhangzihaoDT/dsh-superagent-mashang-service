@@ -2,20 +2,25 @@
 
 **Mashang 体系的本地 SuperAgent 运行与编排平台。**
 
+当前正式版本为 **v0.2.0**，对应 P5.3 生产验收基线。 [变更日志](CHANGELOG.md) · [生产基线](docs/018-p53-production-baseline.md)
+
 ## 仓库职责边界
 
-本项目与现有 `mashang-service` 保持独立仓库、独立职责：
+DSH SuperAgent 与三个独立业务项目协作。
 
 | 仓库 | 负责内容 |
 | --- | --- |
 | `dsh-superagent-mashang-service` | Agent 运行与编排：launchd 生命周期、DSH 集成、任务路由与执行协调、权限策略、菜单栏控制器及 Web 管理控制台。 |
+| `mashang-data` | 外部汽车行业数据资产的获取、归档、标准化与出口校验。 |
+| `mashang-knbase` | 公开文章解析、原文 Markdown 导出及知识资产维护。 |
 | `mashang-service` | 汽车业务数据与分析：数据采集与更新、业务数据模型、指标口径、查询、分析及业务输出。 |
 
-两者通过明确授权的任务、业务仓库工作副本或已有业务接口协作。
-Agent 可以在 `mashang-service` 的任务工作副本中完成获授权的业务修改，
-业务代码与结果应交付回该业务仓库，不复制进本编排仓库。
-本仓库的名字表示服务于 Mashang 体系，不表示接管汽车业务实现；
-不得将两个仓库合并，也不得在这里另建一套业务数据或分析逻辑。
+普通任务在获授权的业务工作副本中执行，业务代码和正式产物留在所属仓库。
+`cpca-weekly-briefing` 支持 Data 官网更新和 Knbase 微信原文摄入。两个入口都通过 Data 的
+Canonical Export 向 Service 提供已校验的快照。 [调用与审批流程](docs/013-business-jobs.md#cpca-weekly-briefing) · [P3 验收记录](docs/016-cpca-p3-acceptance.md)
+
+系统只保留两条执行路径。**Fast Path** 直接运行已注册 Business Job，由 Outbox 交付结果。**Native Path** 通过 Harness 的 Ticket、Worker Session 和 Agent Loop 完成开放任务。
+独立自然语言任务由 Luna 优先判定。Luna 失败时，DeepSeek Flash 沿用同一组选项。显式 Job 命令通过本地校验后直接执行。 [统一 Decision 与双路径](docs/015-task-plans.md)
 
 
 This independently maintained repository is based on
@@ -62,7 +67,12 @@ Read the numbered documents in order; each builds only on the ones before it.
 - [010 macOS UI design](docs/010-macos-ui-design.md)
 - [011 Workspace preparation](docs/011-workspace-prepare.md): clean worktrees, read-only business data, official query entries and timing
 - [012 Prepare acceptance](docs/012-prepare-acceptance.md): the read-only Prepare acceptance record
-- [013 Controlled production data jobs](docs/013-business-jobs.md): allowlist-authorized `data-refresh-daily` from Feishu or the Web session, with lock, timeout and verification
+- [013 Controlled Business Jobs](docs/013-business-jobs.md): existing Service refresh jobs and the CPCA cross-project Fast Path
+- [014 Historical offline decision experiment](docs/014-decision-experiment.md)
+- [015 Unified Decision and execution paths](docs/015-task-plans.md)
+- [016 CPCA P3 isolation acceptance](docs/016-cpca-p3-acceptance.md)
+- [017 CPCA P4 production acceptance](docs/017-cpca-p4-production-acceptance.md)
+- [018 P5.3 production baseline](docs/018-p53-production-baseline.md)
 
 ## Development
 

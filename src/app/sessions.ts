@@ -150,9 +150,15 @@ export class Sessions {
     }
     if ('error' in result) throw result.error
     const settings = this.host.store.settings()
+    const ticketId = role === 'worker' ? ticketOfSession(id) : undefined
+    const ticket = ticketId ? this.host.store.tickets.get(ticketId) : undefined
+    const historical = ticket && this.host.store.get(KV.taskPlans.route(ticket.origin.triggerId))
+    const lunaWorker = historical && !('attempts' in historical) && historical.actual === 'A'
     const workerDefault = role === 'worker' && !settings.executor.model ? this.host.defaultWorkerModel : undefined
-    await initializeRoleModel(ctx, result.agent, role === 'orchestrator' ? settings.eval.model : settings.executor.model ?? workerDefault ?? null,
-      { replaceInherited: !!workerDefault })
+    await initializeRoleModel(ctx, result.agent, role === 'orchestrator' ? settings.eval.model : lunaWorker ? {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: settings.executor.model?.reasoningEffort ?? workerDefault?.reasoningEffort }
+      : settings.executor.model ?? workerDefault ?? null,
+      { replaceInherited: !!workerDefault || !!lunaWorker })
     await this.decorate(result.agent)
     ctx.permissionPresets.set(result.agent.session, 'danger-full-access')
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })

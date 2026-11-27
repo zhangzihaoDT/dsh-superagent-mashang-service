@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mashang-knbase.resolve_url result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "capability_id", "schema_version", "request_id", "status", "source", "artifact",
+    "error", "started_at", "finished_at", "elapsed_ms"
+  ],
+  "properties": {
+    "capability_id": { "const": "mashang-knbase.resolve_url" },
+    "schema_version": { "const": "1.0" },
+    "request_id": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+    "status": { "enum": ["resolved", "failed", "timeout"] },
+    "source": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/source" }] },
+    "artifact": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/artifact" }] },
+    "error": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/error" }] },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "elapsed_ms": { "type": "integer", "minimum": 0 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "resolved" } } },
+      "then": {
+        "properties": { "source": { "type": "object" }, "artifact": { "type": "object" }, "error": { "type": "null" } }
+      },
+      "else": {
+        "properties": { "source": { "type": "null" }, "artifact": { "type": "null" }, "error": { "type": "object" } }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "timeout" } } },
+      "then": { "properties": { "error": { "properties": { "code": { "const": "deadline_exceeded" } } } } },
+      "else": { "properties": { "error": { "properties": { "code": { "not": { "const": "deadline_exceeded" } } } } } }
+    }
+  ],
+  "$defs": {
+    "web_url": { "type": "string", "format": "uri", "pattern": "^https?://", "maxLength": 4096 },
+    "nullable_text": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original_url", "final_url", "type", "title", "author", "publisher", "published_at", "verification"],
+      "properties": {
+        "original_url": { "$ref": "#/$defs/web_url" },
+        "final_url": { "$ref": "#/$defs/web_url" },
+        "type": { "enum": ["wechat", "web"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "author": { "$ref": "#/$defs/nullable_text" },
+        "publisher": { "$ref": "#/$defs/nullable_text" },
+        "published_at": { "$ref": "#/$defs/nullable_text" },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["http_status", "redirects", "transport", "declared_canonical_url"],
+          "properties": {
+            "http_status": { "const": 200 },
+            "redirects": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "transport": { "enum": ["http", "https"] },
+            "declared_canonical_url": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/web_url" }] }
+          }
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "format", "size_bytes", "sha256"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^article-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.md$" },
+        "format": { "const": "markdown" },
+        "size_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "stage", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_arguments", "invalid_url", "blocked_destination", "invalid_redirect", "network_error",
+            "access_restricted", "upstream_http_error", "unsupported_content", "incomplete_article",
+            "response_too_large", "artifact_too_large", "invalid_output_directory", "publish_failed",
+            "deadline_exceeded", "internal_error"
+          ]
+        },
+        "stage": { "enum": ["input", "fetch", "extract", "publish", "execute"] },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

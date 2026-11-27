@@ -19,6 +19,7 @@ export const Config = s.object({
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
   defaultWorkerModel: workerModelSchema
     .description('Default model for workers without an Execution model or a saved session selection.'),
+  lunaGoOnly: s.boolean().default(true).description('Prefer Luna via OpenCode Go. Set false on deployments that have not disabled OpenCode Go Extra Usage.'),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
     .description('Largest saved prompt configuration, in characters.').volatile(),
   admissionContextMaxPages: s.number().min(LIMITS.admissionContextMaxPages.min).max(LIMITS.admissionContextMaxPages.max).step(1).default(10)
@@ -30,6 +31,7 @@ export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
   defaultWorkerModel?: RoleModel
+  lunaGoOnly?: boolean
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
@@ -44,8 +46,8 @@ const MOVED: Record<string, string> = {
 export function machineOf(config: DeploymentConfig): Machine {
   const unknown = Object.keys(config).filter(key => !(key in (Config.dict ?? {})))
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
-  const { stateDir, defaultWorkerModel, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
-  return { stateDir, ...(defaultWorkerModel ? { defaultWorkerModel: RoleModelSchema.parse(defaultWorkerModel) } : {}),
+  const { stateDir, defaultWorkerModel, lunaGoOnly, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
+  return { stateDir, lunaGoOnly, ...(defaultWorkerModel ? { defaultWorkerModel: RoleModelSchema.parse(defaultWorkerModel) } : {}),
     promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
 }
 

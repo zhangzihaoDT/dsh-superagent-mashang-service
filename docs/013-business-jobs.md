@@ -129,3 +129,77 @@ The worker reports the user-visible result and the actual latest data time. It m
 - The production job is local to the Mac. A sleeping or offline Mac cannot execute it; the request remains a pending Ticket until a worker can run it.
 - The first explicit request is the write. There is no separate confirmation step, so the allowlist and the job allowlist are the complete authorization boundary.
 - The job refreshes local datasets only. It does not write Feishu tables and does not send cards. `make data-pipeline` and `make daily-ops` remain separate, higher-side-effect entries and are not registered here.
+
+## cpca-weekly-briefing
+
+「全国乘用车市场零售简报」通过宿主的固定 Capability 编排三项业务。已启用 Source 的白名单用户可在私聊或以 @机器人开头的消息中发起。匹配成功的请求进入持久化队列。命令行复用同一个运行器。
+
+### 项目与固定入口
+
+| 项目 | 生产根与运行环境 | 授权入口 |
+| --- | --- | --- |
+| `mashang-knbase` | 默认是 Service 的平级目录 `mashang-knbase`。`DSH_SUPERAGENT_KNBASE_ROOT` 可覆盖，`DSH_SUPERAGENT_KNBASE_REPOSITORY` 默认 `zhangzihaoDT/myknbase`。`DSH_SUPERAGENT_KNBASE_NODE` 默认 `node`，需要 Node.js 22+ 和项目依赖 | `mashang-knbase.resolve_url` → `server/fetch-engine/cli.js --managed` |
+| `mashang-data` | 默认是 Service 的平级目录 `mashang-data`。`DSH_SUPERAGENT_DATA_ROOT` 可覆盖，`DSH_SUPERAGENT_DATA_REPOSITORY` 可固定 origin。 `DSH_SUPERAGENT_DATA_PYTHON` 默认 `python3`，需要 Python 3.10+ 和 CPCA 资产 | `mashang-data.cpca.refresh` → `scripts/cpca_refresh.py`。 `mashang-data.cpca.ingest` → `scripts/cpca_ingest.py`。交叉验证调用 `scripts/validate_cpca_briefing.py --export <快照>` |
+| `mashang-service` | `DSH_SUPERAGENT_BUSINESS_ROOT` 或现有默认目录，origin 固定为 `zhangzihaoDT/mashang-service`。运行时为项目的 `.venv/bin/python` | `-B -m jobs.cli --job cpca-market-retail-poster`。Source 请求进入 `mode=dry-run` 预检。生产付费续跑需要同一父任务的单次授权 |
+
+参与当次运行的根须解析为独立的主 Git checkout。宿主校验 Git 根目录、已配置的 origin 以及受管入口的文件路径。Capability 以参数数组启动，使用项目自己的工作目录和最小化环境。 [生产项目注册](../src/app/managed-projects.ts)
+
+### 参数与执行路径
+
+| 请求 | 数据路径 | Service 行为 |
+| --- | --- | --- |
+| `mode=dry-run date=latest\|YYYY-MM-DD` | 读现有 Canonical Export。默认 `dry-run` 和 `latest` | 校验指定期次并预检 |
+| `mode=refresh` | 直接调用 Data 官网检查与更新，`date` 只接受 `latest` | 新周度期次通过交叉校验后预检 |
+| `mode=refresh url=<HTTPS 微信原文>` | 先调用 Knbase，校验 Markdown，再原样交给 Data 摄入。Data 识别业务期次 | 新周度期次通过交叉校验后预检 |
+| `mode=refresh preflight_if_current=true`，可附微信原文 URL | 更新或摄入后使用同一父任务校验最新 Canonical，包括 Data 返回 `no_new_data` 或最新周度期次未前进的情况 | 预检现有最新期。CLI 参数为 `--preflight-if-current` |
+| CLI `--mode dry-run --url <HTTPS 微信原文> --isolation-root <绝对路径>` | 向隔离 Data 工作区摄入，`date` 只接受 `latest` | 对隔离 Service 工作区预检 |
+| `redraw=preview` / CLI `--redraw preview` | 显式预检已存在的最新期。微信文章须为最新周度期次，历史补录或月末审计按原状态结束 | 校验同一出口、准备绘图输入 |
+
+1. Knbase 固定参数为 `--managed --url <URL> --output-dir <独占目录> --request-id <子任务 ID> --timeout-seconds 120`，宿主下发 `KNBASE_ARTIFACT_ROOT`。DSH 对单行 JSON、v1 Schema、退出码、关联编号及微信来源执行校验，再核对 Markdown 常规文件路径、UTF-8、首部元数据、大小和 SHA-256。摄入上限为 8 MiB。
+2. Data 两个入口都接收 `--request-id <子任务 ID> --timeout-seconds 300`。摄入附加 `--input-md <绝对路径> --source-type wechat --source-url <最终响应 URL>`。DSH 对单行回执、Schema、退出码和关联编号做校验。摄入成功回执还须证实读取的文件名、字节数、摘要、来源和期次。离线 Schema 随构建提供。 [Knbase v1](../contracts/resolve-url.v1.schema.json) · [Refresh v1](../contracts/cpca-refresh.v1.schema.json) · [Ingest v1](../contracts/cpca-ingest.v1.schema.json)
+3. 两条更新路径使用 Data 已发布的 `exports/cpca/briefing.v1.json`。DSH 用回执核对原始字节 SHA-256、最新期次、数据截止日与总期数，并对只读快照执行标准表和逐期 JSON 的交叉校验。通过 `MASHANG_DATA_CPCA_BRIEFING` 和显式 `date` 把快照交给 Service。Service 调用前后再核对出口、标准表与快照指纹。DSH 核对 Service 返回的数据源、数据版本和简报对应的完整业务期次对象。
+4. `no_new_data` 和 `no_new_edition` 默认结束。请求条件预检时，继续校验现有最新期并执行 `mode=dry-run`。解析失败、冲突、超时、回执或产物不一致均阻断后续步骤。条件预检与 `redraw=preview` 分别表达更新后预检和重绘预检，参数互斥。
+
+### 任务审计与人工验收
+
+父记录位于 `<stateDir>/business-jobs/cpca-weekly-briefing/<run_id>.json`。每个子步骤记录标准化的项目与 Capability、子编号、父编号、输入生产者编号、开始时间、耗时、产物路径及可用的退出码。Knbase、Data 和 Service 的回执保存在对应子记录。私有 `artifacts/` 保留已校验的原文和 Canonical 快照。部署内的父任务锁串行化请求，业务项目各自保留原有并发控制。相同请求编号与参数复用已完成记录。中断后，已校验的 Data 回执可用于重新校验出口，结果未知的 Data 调用须先核对事务和运行记录。
+
+Knbase 和 Data 的外层时限分别为 130 秒和 330 秒。出口校验为 120 秒。Service 内层 Job 为 240 秒，外层 CLI 为 260 秒。父任务上限为 16 分钟。宿主对外层超时或取消终止子进程组，Data 原入口负责恢复中断的写入。
+
+Service 继续负责 V1.1 Prompt、2026-10-31 参考图和固定模型基线。DSH 保留 `pending_review`、人工批准、驳回和同版本正式产物复用。正式交付只引用通过人工验收和 SHA-256 校验的图文。正式重绘使用 Service 的指定期次、`mode=render` 和独立的 32 位小写十六进制 `redraw` 编号。完整入口见 Service 的 `docs/数据获取/cpca_market_retail_poster_job.md`。
+
+### 生产续跑
+
+白名单用户在飞书发送带 `redraw=preview` 的正式请求。预检回执包含父任务编号。DSH 将原请求消息和会话写入父记录，供后续回复同一消息线程。操作员从生产状态目录读取父记录，并在获得明确单次授权后执行 `render`。授权绑定当前期次、Canonical SHA-256、固定模型和一次调用。DSH 在提交前持久化稳定重绘编号及子任务记录。结果未知时保留尝试，供核对 Service 日志和账单。
+
+Service 回执新增 `result.service_run_id` 和可选 `result.dsh_child_run_id`。模型阶段在可用时返回用量、费用和请求摘要。DSH 核验子任务关联，记录排版快照与图片 SHA-256。人工审批在实际核对候选图后使用 `approve` 或 `reject`，绑定候选图摘要并保存审核记录。`deliver` 使用已部署的机器人，把通过审批与指纹校验的图片发给原消息线程，并保存飞书回执。
+
+```bash
+job_args=(--job cpca-weekly-briefing --state-dir "$state" --run-id "$run_id")
+node lib/business-job.js "${job_args[@]}"
+node lib/business-job.js "${job_args[@]}" --phase render --sha256 "$export_sha256" --authorization-ref "$render_approval"
+node lib/business-job.js "${job_args[@]}" --phase approve --sha256 "$candidate_sha256" --authorization-ref "$visual_approval" --note "$review_note"
+node lib/business-job.js "${job_args[@]}" --phase deliver --feishu-cli "$bot_cli"
+```
+
+### 调用示例
+
+```text
+/job cpca-weekly-briefing mode=refresh
+/job cpca-weekly-briefing mode=refresh url=https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ
+/job cpca-weekly-briefing mode=refresh url=https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ preflight_if_current=true
+/job cpca-weekly-briefing mode=dry-run date=2026-11-22
+```
+
+隔离工作区须位于 `--state-dir` 下，包含独立的 `mashang-data`、`mashang-knbase` 和 `mashang-service` checkout。官网复跑可以在同一隔离配置中传 `--mode refresh`，并省略 URL。
+
+```bash
+state="$PWD/.artifacts/cpca-p3"
+node lib/business-job.js --job cpca-weekly-briefing \
+  --state-dir "$state" --isolation-root "$state/checkouts" \
+  --request-id cpca-wechat-2026-11-22 --mode dry-run \
+  --url 'https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ'
+
+node lib/business-job.js --job cpca-weekly-briefing --status \
+  --state-dir "$state" --request-id cpca-wechat-2026-11-22
+```

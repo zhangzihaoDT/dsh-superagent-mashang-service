@@ -20,8 +20,10 @@ import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
-import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
+import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId, ticketOfSession } from '../executor/dsh.ts'
 import { ticketCard } from './cards.ts'
+import { captureGoCredential } from './luna-decision.ts'
+import { deepseekDecision, TaskPlanning } from './task-planning.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV } from '../kv.ts'
 import { Store } from './store.ts'
@@ -47,6 +49,8 @@ import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 import { BusinessJobs, businessRoot } from './business-jobs.ts'
+import { CpcaBriefing } from './cpca-briefing.ts'
+import { BusinessJobRoute } from './business-job-route.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -89,6 +93,7 @@ export class Runtime extends Service implements SourceHost {
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
+    captureGoCredential()
     // Lock the state directory before opening the database so another process cannot migrate or write concurrently.
     mkdirSync(machine.stateDir, { recursive: true, mode: 0o700 })
     const compromised = (error: Error) => { this.runtimeHealth.set({ state: 'error', detail: error.message }); this.stopped.abort() }
@@ -98,6 +103,7 @@ export class Runtime extends Service implements SourceHost {
     try {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
+      const cpca = new CpcaBriefing({ stateDir: machine.stateDir })
       this.businessJobs = new BusinessJobs({
         stateDir: machine.stateDir,
         root: businessRoot,
@@ -136,14 +142,37 @@ export class Runtime extends Service implements SourceHost {
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
+      const jobs = new BusinessJobRoute({ store, get engine() { return runtime.engine }, effects, cpca, service: this.businessJobs,
+        send: message => this.outbox.send(message), paused: () => this.paused(), signal: this.lifetime,
+        listened: trigger => sources.scope(trigger).listened })
+      const planning = new TaskPlanning({ store, get engine() { return runtime.engine },
+        send: message => this.outbox.send(message), enabled: () => machine.lunaGoOnly !== false,
+        deepseek: deepseekDecision(ctx.llm), job: (...args) => jobs.selected(...args) })
+      this.disposers.push(ctx.on('session/event', (session, event) => {
+        const ticketId = ticketOfSession(session.id)
+        if (ticketId !== undefined && !this.closing()) {
+          try { planning.observe(ticketId, event) } catch { /* Observation never interrupts a worker. */ }
+        }
+      }))
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
-        settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
+        settings: () => store.settings(), paused: () => this.paused(),
+        plan: (candidate, signal) => planning.route(candidate, signal),
+        threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
-      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
+      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused(),
+        delivered: message => planning.delivered(message), resultFooter: id => {
+        const ticket = store.tickets.get(id)
+        return ticket ? planning.footer(ticket) : ''
+      } })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
-        outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
+        routeExplicit: trigger => jobs.explicit(trigger),
+        outbox, prepareTicket: (ticket, outcome) => planning.register(executor.prepare(ticket, outcome)), emit: event => {
+          if ('ticketId' in event.data) {
+            const observed = store.tickets.get(event.data.ticketId)
+            if (observed) planning.status(observed)
+          }
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
           if (notice) sessions.notify(...notice)
@@ -169,7 +198,7 @@ export class Runtime extends Service implements SourceHost {
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
-        businessJobs: this.businessJobs,
+        businessJobs: this.businessJobs, nativePlan: (ticket, model) => planning.native(ticket, model),
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
       this.ready = this.initialize()

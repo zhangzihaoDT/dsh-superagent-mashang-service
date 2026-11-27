@@ -8,12 +8,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Settings } from '../policy.ts'
 import { allowedSender } from '../policy.ts'
 import { liveTicket, type Ticket, type TicketInput, type Trigger } from '../core/index.ts'
+import { businessRoot } from './managed-projects.ts'
+
+export { businessRoot }
 
 /** How a registered job may start: allowlisted users run `none` directly; `required` waits for a future approval path. */
 export type BusinessJobApproval = 'none' | 'required'
@@ -23,6 +25,7 @@ interface BusinessJobSpec {
   label: string
   target: string
   description: string
+  refreshScope: RegExp
   approval: BusinessJobApproval
   datasets: readonly BusinessDatasetId[]
 }
@@ -41,6 +44,7 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     label: '刷新 TP&MIX-ways 乘用车上险数据',
     target: 'update-tp-and-mix-ways-dataset',
     description: 'Refreshes and verifies the six TP&MIX-ways monthly tables from Tableau.',
+    refreshScope: /^TP\s*&\s*MIX[- ]ways\s*(?:乘用车)?上险数据$/i,
     approval: 'none',
     datasets: [...TP_MIX_DATASET_IDS],
   },
@@ -49,6 +53,7 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     label: '刷新订单与下发线索（daily scope）',
     target: 'data-refresh-daily',
     description: 'Runs make data-refresh-daily, then make data-status in the production checkout.',
+    refreshScope: /^(?:每日)?订单\s*[与和及、]\s*下发线索$|^daily scope$/i,
     approval: 'none',
     datasets: ['order_data', 'assign_data'],
   },
@@ -57,6 +62,7 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     label: '刷新并核验配置数据',
     target: 'data-refresh-config-attribute',
     description: 'Refreshes and verifies config_attribute only.',
+    refreshScope: /^(?:配置数据|config_attribute)$/i,
     approval: 'none',
     datasets: ['config_attribute'],
   },
@@ -65,6 +71,7 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     label: '刷新并核验锁单归因',
     target: 'data-refresh-lock-attribution',
     description: 'Refreshes and verifies lock_attribution only.',
+    refreshScope: /^(?:锁单归因(?:数据)?|lock_attribution)$/i,
     approval: 'none',
     datasets: ['lock_attribution'],
   },
@@ -108,10 +115,6 @@ interface BusinessJobRecord {
 }
 export type BusinessJobRun = Record<string, unknown> & { status?: string; summary?: string; error?: string; run_id?: string; record_path?: string }
 
-/** The production checkout. It is deliberately separate from the ticket worktree. */
-export const businessRoot = (env = process.env): string =>
-  env.DSH_SUPERAGENT_BUSINESS_ROOT?.trim() || join(homedir(), 'Documents/github/mashang-service')
-
 export interface BusinessJobsOptions {
   stateDir: string
   root?: () => string
@@ -141,7 +144,7 @@ const terminal = (status: string | undefined): boolean => !!status && TERMINAL.h
 const pathSafe = (id: string): string => hash(id).slice(0, 24)
 
 /** Reads a JSON file, treating a missing file as `undefined`. */
-async function readJson<T>(path: string): Promise<T | undefined> {
+export async function readJson<T>(path: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(path, 'utf8')) as T } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
@@ -149,7 +152,7 @@ async function readJson<T>(path: string): Promise<T | undefined> {
 }
 
 /** Writes a JSON file atomically so a worker or a restarted host never reads half a record. */
-async function writeJson(path: string, value: unknown): Promise<void> {
+export async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(join(path, '..'), { recursive: true, mode: 0o700 })
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
   const handle = await open(temporary, 'wx', 0o600)
@@ -278,15 +281,19 @@ export class BusinessJobs {
   private authorize(ticket: Ticket, jobs: BusinessJobId[], triggerId?: string): Trigger {
     if (!liveTicket(ticket)) throw new Error('工单已结束，不能执行生产任务。')
     if (ticket.mandate.strength !== 'explicit') throw new Error('只有被明确授权的工单可以执行生产任务；推断任务不允许。')
+    const requester = this.requester(ticket, triggerId)
+    this.authorizeJobs(requester, jobs)
+    return requester
+  }
+
+  private authorizeJobs(requester: Trigger, jobs: BusinessJobId[]): void {
     for (const job of jobs) {
       if (!Object.hasOwn(BUSINESS_JOBS, job)) throw new Error(`未登记的生产 Job：${job}`)
       if (BUSINESS_JOBS[job].approval !== 'none') throw new Error(`Job ${job} 属于高风险操作，需要审批；当前未启用审批执行，已拒绝。`)
     }
-    const requester = this.requester(ticket, triggerId)
-    if (!allowedSender(this.settings(), requester.actor)) {
+    if (!requester.human || requester.actor.source !== requester.source || !allowedSender(this.settings(), requester.actor)) {
       throw new Error('请求人不在当前 Source 的用户白名单中，拒绝生产写入。')
     }
-    return requester
   }
 
   /** Runs an authorized refresh plan and binds a single new version after all steps verify. */
@@ -357,6 +364,25 @@ export class BusinessJobs {
     })
   }
 
+  /** Launch once on behalf of a Fast Path trigger. An interrupted run can be observed without resubmitting production writes. */
+  async executeTrigger(trigger: Trigger, job: BusinessJobId, signal: AbortSignal): Promise<{ runId: string; status: string }> {
+    const requestId = `fast-path:${trigger.id}`
+    return await this.exclusive(requestId, async () => {
+      this.authorizeJobs(trigger, [job])
+      if (!trigger.addressed) throw new Error('生产 Job 需要明确请求。')
+      signal.throwIfAborted()
+      const record = await this.record(requestId)
+      if (!record.last) {
+        const { runId, result } = await this.runJob(record, job, this.root(), triggerLabel(trigger).slice(0, 200), signal)
+        return { runId, status: result.status ?? 'failed' }
+      }
+      if (record.last.job !== job) throw new Error('同一请求不能切换生产 Job。')
+      const last = await this.recover(record) ?? record.last
+      const expired = Date.now() - Date.parse(last.startedAt) >= RUN_LIMIT_MS
+      return { runId: last.runId, status: last.status === 'running' && expired ? 'interrupted' : last.status }
+    })
+  }
+
   private async runJob(record: BusinessJobRecord, job: BusinessJobId, root: string, requestedBy: string, signal: AbortSignal): Promise<{ runId: string; result: BusinessJobRun }> {
     const runId = `dsh-${randomUUID().replaceAll('-', '')}`
     const startedAt = this.now().toISOString()
@@ -392,22 +418,27 @@ export class BusinessJobs {
   async status(ticketId: string): Promise<Record<string, unknown>> {
     return await this.exclusive(ticketId, async () => {
       const record = await this.record(ticketId)
-      if (record.last?.status === 'running' && record.last.serviceRecordPath) {
-        const service = await readJson<BusinessJobRun>(record.last.serviceRecordPath)
-        if (service && terminal(service.status)) {
-          record.last = {
-            ...record.last,
-            status: String(service.status),
-            finishedAt: typeof service.finished_at === 'string' ? service.finished_at : this.now().toISOString(),
-            summary: typeof service.summary === 'string' ? service.summary : undefined,
-            error: typeof service.error === 'string' ? service.error : undefined,
-          }
-          await writeJson(this.path(ticketId), record)
-        }
-      }
-      return { last: record.last ?? null, job: record.last?.job ?? null,
+      const last = await this.recover(record)
+      return { last: last ?? null, job: last?.job ?? null,
         ...(record.analysisSnapshot && { analysis_snapshot: record.analysisSnapshot }) }
     })
+  }
+
+  private async recover(record: BusinessJobRecord): Promise<BusinessJobLast | undefined> {
+    if (record.last?.status === 'running' && record.last.serviceRecordPath) {
+      const service = await readJson<BusinessJobRun>(record.last.serviceRecordPath)
+      if (service && terminal(service.status)) {
+        record.last = {
+          ...record.last,
+          status: String(service.status),
+          finishedAt: typeof service.finished_at === 'string' ? service.finished_at : this.now().toISOString(),
+          summary: typeof service.summary === 'string' ? service.summary : undefined,
+          error: typeof service.error === 'string' ? service.error : undefined,
+        }
+        await writeJson(this.path(record.ticketId), record)
+      }
+    }
+    return record.last
   }
 }
 
