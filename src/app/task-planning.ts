@@ -169,11 +169,11 @@ export class TaskPlanning {
     if (!choice && interrupted !== 'deepseek') choice = await attempt('deepseek', FALLBACK_MODEL, this.host.deepseek)
     if (!live()) return false
     record.decidedAt = new Date().toISOString()
-    if (choice === 'native') {
+    if (choice) {
+      if (choice !== 'native' && this.host.job(trigger, text, choice, record)) return true
       store.set(entry, { ...record, path: 'native' })
       return false
     }
-    if (choice) return this.host.job(trigger, text, choice, record)
     store.atomic(() => {
       const decision = engine.decide(trigger.id, { kind: 'unavailable', evalId: candidate.evalId, reason: '任务路由模型暂不可用。', audit: { routing: 'unavailable' } })
       if (decision.audit?.routing !== 'unavailable') return

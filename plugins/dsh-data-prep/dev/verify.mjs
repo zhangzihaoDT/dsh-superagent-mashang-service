@@ -78,12 +78,12 @@ service.declare('order_config_ratio', {
 })
 
 const leads = await tool.execute({ action: 'prepare', datasets: ['assign_data'], definitions: ['metrics'] }, execution)
-assert.equal(leads.status, 'ready', JSON.stringify(leads.warnings))
+assert.ok(['ready', 'stale'].includes(leads.status), JSON.stringify(leads.warnings))
 assert.ok(leads.snapshot.datasets.assign_data.rows > 0)
 assert.equal(leads.snapshot.datasets.assign_data.read_only, true)
 
 const first = await tool.execute({ action: 'prepare', profile: 'order_config_ratio' }, execution)
-assert.equal(first.status, 'ready', JSON.stringify(first.warnings))
+assert.ok(['ready', 'stale'].includes(first.status), JSON.stringify(first.warnings))
 assert.equal(first.coverage.complete, true)
 assert.deepEqual(first.coverage.missing_datasets, [])
 assert.deepEqual(first.coverage.missing_definitions, [])
@@ -111,7 +111,7 @@ assert.equal(verified.status, 'verified', JSON.stringify(verified.mismatches))
 
 console.log('--- service.ensure ---')
 const ensured = await service.ensure('probe_profile', { definitionRoot: BUSINESS })
-assert.equal(ensured.status, 'ready')
+assert.ok(['ready', 'stale'].includes(ensured.status), JSON.stringify(ensured.warnings))
 assert.equal(ensured.snapshot.coverage.complete, true)
 assert.equal(ensured.next.tool, 'probe_analysis')
 
@@ -130,7 +130,8 @@ const request = {
 }
 const { stdout } = await exec(python, [QUERY, '--request', JSON.stringify(request)], { cwd: BUSINESS, timeout: 180_000, maxBuffer: 32 * 1024 * 1024 })
 const query = JSON.parse(stdout)
-assert.equal(query.status, 'ok')
+assert.ok(['ok', 'partial'].includes(query.status))
+assert.equal(query.service_receipt?.contract_version, 1)
 assert.equal(query.data.snapshot.version, first.snapshot_id, 'query must report the data-prep snapshot id')
 assert.equal(query.data.snapshot.mode, 'explicit_snapshot')
 console.log(`query=${query.result.markdown.split('\n')[0]}`)

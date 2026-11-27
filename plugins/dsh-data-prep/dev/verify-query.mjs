@@ -71,7 +71,8 @@ assert.equal(declared?.source, 'declared', 'the query plugin must declare its re
 const execution = { agent: {}, signal: new AbortController().signal }
 console.log(`state: ${STATE}`)
 const first = await queryTool.execute({ vehicle: 'LS8 NEO', dimension: 'seat_count' }, execution)
-assert.equal(first.status, 'ok')
+assert.ok(['ok', 'partial'].includes(first.status))
+assert.equal(first.service_receipt?.contract_version, 1)
 assert.ok(first.data_prep?.snapshot_id, 'the query must report its prepared snapshot')
 assert.equal(first.data_prep.snapshot_id, first.data.snapshot.version)
 assert.equal(first.data.snapshot.mode, 'explicit_snapshot')

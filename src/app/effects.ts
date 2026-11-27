@@ -7,6 +7,7 @@ export class Later extends Error {}
 export const FAILURES_BEFORE_ERROR = 3
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { Store } from './store.ts'
+import type { QueryCommand } from './service-query-params.ts'
 import type { CpcaParams } from './cpca-intent.ts'
 import type { BusinessJobId } from './business-jobs.ts'
 
@@ -16,7 +17,7 @@ export interface EffectPayloads {
   /** Resume CPCA requests queued by an earlier installed version. */
   cpca: Record<string, never>
   /** Run a validated Job for its original Trigger. */
-  businessJob: { job: 'cpca-weekly-briefing'; params: CpcaParams } | { job: BusinessJobId }
+  businessJob: { job: 'cpca-weekly-briefing'; params: CpcaParams } | QueryCommand | { job: BusinessJobId }
   /** Launch a pending Assignment; the key is the Assignment ID. */
   launch: { ticketId: string; assignmentId: string }
   /** Hand a ticket's waiting Inputs to its running Assignment; the key is the Ticket ID. */

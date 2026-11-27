@@ -1,29 +1,18 @@
 #!/usr/bin/env python3
-"""Order configuration share query backend.
-
-The model-facing plugin passes one JSON request on the command line.  This
-module resolves the vehicle / metric / dimension from the repository's
-authoritative definitions, binds a read-only data snapshot, joins
-``order_data`` with ``config_attribute``, deduplicates at order level,
-aggregates the share, and returns denominator, missing count, quality checks,
-filter rules and provenance in one JSON document.
-
-It is deliberately self-contained: the DSH plugin can point it at any
-mashang-service checkout (or a superagent analysis snapshot) without changing
-that checkout.
+"""Bridge Native order_config_ratio calls to the official Service snapshot query.
+Legacy metrics and filters outside the Service V1 contract still use the existing
+read-only implementation on the same verified copy snapshot.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import time
-import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -113,200 +102,16 @@ def pct(value: Any) -> str:
         return "0.00%"
 
 
-def sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def is_inside(child: Path, parent: Path) -> bool:
-    try:
-        child.resolve().relative_to(parent.resolve())
-        return True
-    except Exception:
-        return False
-
-
-def find_json_object(text: str) -> dict | None:
-    """Return the last top-level JSON object printed by a subprocess."""
-    text = (text or "").strip()
-    if not text:
-        return None
-    try:
-        value = json.loads(text)
-        return value if isinstance(value, dict) else None
-    except Exception:
-        pass
-    starts = [index for index, char in enumerate(text) if char == "{"]
-    for start in reversed(starts):
-        decoder = json.JSONDecoder()
-        try:
-            value, _ = decoder.raw_decode(text[start:])
-            if isinstance(value, dict):
-                return value
-        except Exception:
-            continue
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Snapshot discovery and metadata
-# ---------------------------------------------------------------------------
-
-
-def parquet_rows(path: Path) -> int | None:
-    try:
-        return int(pq.ParquetFile(path).metadata.num_rows)
-    except Exception:
-        return None
-
-
-def file_meta(path: Path) -> dict:
-    stat = path.stat()
-    mtime = pd.Timestamp(stat.st_mtime, unit="s", tz=TZ).tz_localize(None)
-    return {
-        "path": str(path.resolve()),
-        "size_bytes": int(stat.st_size),
-        "file_mtime": display_ts(mtime),
-        "rows": parquet_rows(path),
-        "read_only": (stat.st_mode & 0o222) == 0,
-    }
-
-
-def dataset_info(dataset_id: str, path: Path, supplied: dict | None = None) -> dict:
-    supplied = supplied or {}
-    info = file_meta(path)
-    info["id"] = dataset_id
-    info["rows"] = supplied.get("rows", info["rows"])
-    info["size_bytes"] = supplied.get("size_bytes", info["size_bytes"])
-    info["file_mtime"] = display_ts(supplied.get("file_mtime")) or info["file_mtime"]
-    info["data_asof"] = display_ts(supplied.get("data_asof"))
-    info["data_asof_column"] = supplied.get("data_asof_column")
-    if dataset_id == "config_attribute":
-        info["date_note"] = "配置表无业务日期列，以文件更新时间判断新鲜度"
-    return info
-
-
-def load_snapshot_dir(directory: Path, mode: str, source: dict | None = None) -> dict:
-    directory = directory.resolve()
+def load_snapshot(directory: Path) -> dict:
     manifest_path = directory / "snapshot.json"
-    manifest = load_json(manifest_path) if manifest_path.exists() else (source or {})
-    datasets = manifest.get("datasets") or {}
-    available: dict[str, dict] = {}
-    for dataset_id, filename in (
-        ("order_data", "order_data.parquet"),
-        ("config_attribute", "config_attribute.parquet"),
-    ):
-        supplied = datasets.get(dataset_id) or {}
-        path = Path(supplied.get("path") or directory / filename)
-        if not path.is_absolute():
-            path = directory / path
-        if path.exists() and path.is_file():
-            available[dataset_id] = dataset_info(dataset_id, path, supplied)
-    if "order_data" not in available:
-        raise QueryError("SNAPSHOT_MISSING", f"快照目录中没有可读的 order_data.parquet：{directory}")
+    manifest = load_json(manifest_path)
+    if manifest.get("mode") != "copy" or manifest.get("manifest_version") != 1:
+        raise QueryError("SNAPSHOT_INVALID", "需要 Data Prepare 的 V1 copy 快照。")
     return {
-        "mode": mode,
-        "version": manifest.get("version") or (source or {}).get("version"),
+        **manifest,
+        "mode": "explicit_snapshot",
         "directory": str(directory),
-        "manifest": str(manifest_path) if manifest_path.exists() else None,
-        "ticket_id": (source or {}).get("ticket_id"),
-        "selected_because": (source or {}).get("selected_because") or "显式指定的快照目录",
-        "datasets": available,
-        "definitions": manifest.get("definitions") or {},
-    }
-
-
-def discover_snapshot(
-    cwd: Path,
-    state_dir: Path | None,
-    explicit_dir: Path | None,
-) -> dict:
-    if explicit_dir is not None:
-        return load_snapshot_dir(explicit_dir, "explicit_snapshot")
-
-    # superagent: prepare record -> ticket id -> business job record -> analysisSnapshot
-    if state_dir is not None and state_dir.exists():
-        prepare_dir = state_dir / "prepare"
-        matches: list[tuple[Path, dict]] = []
-        if prepare_dir.exists():
-            for path in prepare_dir.glob("*.json"):
-                try:
-                    record = load_json(path)
-                except Exception:
-                    continue
-                ticket = record.get("ticket") or {}
-                ticket_dir = ticket.get("directory")
-                if not ticket_dir:
-                    continue
-                ticket_path = Path(ticket_dir)
-                try:
-                    cwd_resolved = cwd.resolve()
-                    ticket_resolved = ticket_path.resolve()
-                except Exception:
-                    continue
-                if cwd_resolved == ticket_resolved or is_inside(cwd_resolved, ticket_resolved):
-                    matches.append((ticket_resolved, ticket))
-        if matches:
-            matches.sort(key=lambda item: len(str(item[0])), reverse=True)
-            ticket = matches[0][1]
-            ticket_id = str(ticket.get("id") or "")
-            if ticket_id:
-                record_path = state_dir / "business-jobs" / f"{sha256_text(ticket_id)[:24]}.json"
-                if record_path.exists():
-                    try:
-                        record = load_json(record_path)
-                    except Exception:
-                        record = {}
-                    snapshot = record.get("analysisSnapshot") or {}
-                    directory = snapshot.get("directory")
-                    if directory and Path(directory).is_dir():
-                        return load_snapshot_dir(
-                            Path(directory),
-                            "analysis_snapshot",
-                            {
-                                **snapshot,
-                                "ticket_id": ticket_id,
-                                "selected_because": (
-                                    "当前工单最新 analysisSnapshot；两表由该快照绑定，"
-                                    "各自更新时间见 datasets"
-                                ),
-                            },
-                        )
-
-    # Prepared worktree: the ticket's own read-only dataset copy.
-    if (cwd / "dataset" / "order_data.parquet").exists():
-        info = dataset_info("order_data", cwd / "dataset" / "order_data.parquet")
-        datasets = {"order_data": info}
-        config_path = cwd / "dataset" / "config_attribute.parquet"
-        if config_path.exists():
-            datasets["config_attribute"] = dataset_info("config_attribute", config_path)
-        return {
-            "mode": "prepared_worktree",
-            "version": None,
-            "directory": str(cwd),
-            "manifest": None,
-            "ticket_id": None,
-            "selected_because": "未发现 analysisSnapshot，使用当前工单准备阶段绑定的只读 dataset 副本",
-            "datasets": datasets,
-        }
-    return {}
-
-
-def live_snapshot(root: Path, reason: str) -> dict:
-    order_path = root / "dataset" / "order_data.parquet"
-    if not order_path.exists():
-        raise QueryError("DATA_MISSING", f"找不到 order_data.parquet：{order_path}")
-    datasets = {"order_data": dataset_info("order_data", order_path)}
-    config_path = root / "dataset" / "config_attribute.parquet"
-    if config_path.exists():
-        datasets["config_attribute"] = dataset_info("config_attribute", config_path)
-    return {
-        "mode": "live_dataset",
-        "version": None,
-        "directory": str((root / "dataset").resolve()),
-        "manifest": None,
-        "ticket_id": None,
-        "selected_because": reason,
-        "datasets": datasets,
+        "manifest": str(manifest_path),
     }
 
 
@@ -486,16 +291,6 @@ def resolve_metric(metric: str, metrics: dict) -> dict:
         aliases[norm_text(alias)] = name
 
     target = aliases.get(norm_text(raw)) or aliases.get(norm_text(compact))
-    if target is None:
-        # Last chance: longest alias contained in the request.
-        hits = [
-            (len(alias), name)
-            for alias, name in aliases.items()
-            if len(alias) >= 2 and alias in norm_text(raw)
-        ]
-        if hits:
-            hits.sort(reverse=True)
-            target = hits[0][1]
     if target is None:
         supported = sorted(
             name
@@ -1176,72 +971,153 @@ def seat_power_breakdown(scoped: pd.DataFrame, labels: pd.Series) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+SERVICE_METRICS = {
+    "锁单量": "locked_orders",
+    "留存锁单": "retained_locked_orders",
+    "交付数": "delivered_orders",
+    "开票数": "invoiced_orders",
+}
+WINDOW_ALIASES = {
+    "full": "all", "全部": "all", "全量": "all",
+    "last7": "last_7_days", "近7天": "last_7_days", "近7日": "last_7_days",
+    "last30": "last_30_days", "近30天": "last_30_days", "近30日": "last_30_days",
+    "本月": "mtd", "今年": "ytd",
+}
+
+
+def service_request(request, vehicle, metric):
+    if request.get("city") or (request.get("start_date") and not request.get("end_date")):
+        if any(request.get(key) for key in ("power_type", "test_drives", "internal_test_orders")):
+            raise QueryError("INVALID_REQUEST", "这些筛选条件需要 Service V1 支持的窗口和范围。")
+        return None
+    service_metric = SERVICE_METRICS.get(metric["key"])
+    if not service_metric:
+        if any(request.get(key) for key in ("power_type", "test_drives", "internal_test_orders")):
+            raise QueryError("INVALID_REQUEST", "这些筛选条件只支持 Service V1 订单指标。")
+        return None
+    window = request.get("time_window") or "since_launch"
+    window = WINDOW_ALIASES.get(window, window)
+    if request.get("start_date") and window != "since_launch_open":
+        window = "range"
+    if window not in {"since_launch", "since_launch_open", "range", "all", "last_7_days", "last_30_days", "mtd", "ytd"}:
+        raise QueryError("INVALID_WINDOW", f"不支持的时间窗口：{window}")
+    raw = (request.get("dimension") or "seat_count").strip()
+    dimension = next((key for key, aliases in DIMENSION_ALIASES.items()
+                      if norm_text(raw) in {norm_text(alias) for alias in aliases}), raw)
+    if dimension == raw:
+        dimension = next((name for name, aliases in ATTRIBUTE_ALIASES.items()
+                          if norm_text(raw) in {norm_text(alias) for alias in aliases}), raw)
+    result = {"metric": service_metric, "dimension": dimension, "time_window": window}
+    raw_vehicle = norm_text(request.get("vehicle") or "")
+    if vehicle["scope"] == "family" or raw_vehicle in {"小f", "小f车", "小f全系", "小f家族", "大f", "大f车", "大f全系", "大f家族"} or any(
+        marker in raw_vehicle for marker in ("家族", "全系", "family")
+    ):
+        result["family"] = vehicle["family"]
+    else:
+        result["generation"] = vehicle["generation_keys"][0]
+    for name in ("start_date", "end_date", "order_type", "group_by", "power_type", "test_drives", "internal_test_orders"):
+        if request.get(name):
+            result[name] = request[name]
+    if request.get("exclude_test_orders"):
+        result["test_drives"] = "exclude"
+    return result
+
+
+def run_service_query(root, snapshot, request, vehicle, metric):
+    module = "workspace.business_scripts.order_config_mix"
+    completed = subprocess.run(
+        [sys.executable, "-B", "-m", module, "--snapshot", snapshot["manifest"], "--request", json.dumps(request, ensure_ascii=False)],
+        cwd=root, capture_output=True, text=True, timeout=120, check=False,
+    )
+    try:
+        receipt = json.loads(completed.stdout)
+        status = receipt["status"]
+        if receipt["contract_version"] != 1 or receipt["script"] != module or completed.returncode != int(status == "error"):
+            raise ValueError("Contract version, script, status or exit code mismatch")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise QueryError("SERVICE_CONTRACT_INVALID", "未取得可核验的 Service V1 查询回执。") from exc
+    if status == "error":
+        error = receipt["errors"][0]
+        raise QueryError(error["code"], error["message"])
+    if status not in {"success", "partial_success"} or receipt["scope"]["snapshot_version"] != snapshot["version"]:
+        raise QueryError("SERVICE_CONTRACT_INVALID", "Service 查询回执和绑定快照不一致。")
+    result = receipt["result"]
+    warnings = [item["message"] for item in receipt["warnings"]]
+    window = receipt["scope"]["time_window"]
+    lines = [
+        f"**{vehicle['display']} · {result['dimension']} · {metric['key']}**",
+        f"统计窗口 {window['start']} 至 {window['end_inclusive']}，订单事件截止 {window['event_data_cutoff']}（北京时间）",
+    ]
+
+    def adapt(group):
+        return {
+            **group,
+            "denominator": group["total_orders"], "known_denominator": group["known_orders"],
+            "missing": group["missing_orders"], "conflicts": group["conflict_orders"],
+            "groups": [{**row, "share": row["share_of_known"], "percent": row["share_of_known"] * 100}
+                       for row in group["groups"]],
+        }
+
+    result = adapt(result)
+    groups = [("", result), *((item["power_type"], adapt(item)) for item in result.get("by_power_type", []))]
+    for label, group in groups:
+        coverage = group["coverage"]
+        lines.append(f"{label} 总分母 {group['denominator']}，已知分母 {group['known_denominator']}，"
+                     f"缺失 {group['missing']}，冲突 {group['conflicts']}，覆盖率 {pct(coverage) if coverage is not None else '不可计算'}")
+        lines.extend(f"- {row['value']} {row['count']} 笔 · 已知占比 {pct(row['share'])} · 全量占比 {pct(row['share_of_total'])}"
+                     for row in group["groups"])
+    if "by_power_type" in result:
+        result["by_power_type"] = [group for _, group in groups[1:]]
+    lines.extend(warnings)
+    return {
+        "status": "ok" if status == "success" else "partial",
+        "summary": lines[0],
+        "vehicle": vehicle, "metric": metric, "dimension": {"key": result["dimension"], "label": result["dimension"]},
+        "time_window": {**window, "data_cutoff": window["event_data_cutoff"]},
+        "filters": receipt["scope"]["filters"],
+        "result": {**result, "markdown": "\n".join(lines)},
+        "quality": {"status": "pass" if status == "success" else "warn",
+                    "duplicates": {"order_rows_removed": result["duplicate_order_rows_removed"]},
+                    "conflicts": {"dimension_orders": result["conflict_orders"]}},
+        "data": {"snapshot": {key: value for key, value in snapshot.items() if key != "datasets"},
+                 "datasets": snapshot["datasets"], "metric_cutoff": window["event_data_cutoff"]},
+        "warnings": warnings, "errors": [], "service_receipt": receipt,
+        "refresh": {"requested": False, "performed": False, "status": "not_requested"},
+    }
+
+
 def run_query(request: dict) -> dict:
     started = time.perf_counter()
     warnings: list[str] = []
-
-    cwd = Path(request.get("cwd") or os.getcwd()).expanduser().resolve()
-    business_root = Path(request.get("business_root") or cwd).expanduser().resolve()
-    definition_root = Path(request.get("definition_root") or business_root).expanduser().resolve()
-    state_dir = Path(request["state_dir"]).expanduser() if request.get("state_dir") else None
-    explicit_snapshot = Path(request["snapshot_dir"]).expanduser() if request.get("snapshot_dir") else None
-    if explicit_snapshot is not None and explicit_snapshot.name == "snapshot.json" and explicit_snapshot.is_file():
+    if request.get("refresh"):
+        raise QueryError("REFRESH_DISABLED", "配置查询只读；独立刷新须由受权 Business Job 执行。")
+    if not request.get("snapshot_dir"):
+        raise QueryError("SNAPSHOT_MISSING", "配置查询需要 Data Prepare 的只读 copy 快照。")
+    business_root = Path(request.get("business_root") or os.getcwd()).resolve()
+    definition_root = business_root
+    explicit_snapshot = Path(request["snapshot_dir"]).resolve()
+    if explicit_snapshot.name == "snapshot.json":
         explicit_snapshot = explicit_snapshot.parent
-    refresh_requested = bool(request.get("refresh"))
+    snapshot = load_snapshot(explicit_snapshot)
+    # Check the bound business definitions before doing legacy alias resolution.
+    sys.path.insert(0, str(business_root))
+    from jobs.snapshot import SnapshotError, read_verified_snapshot
+    from jobs.snapshot import _verified_copy
+
+    try:
+        for name in ("business_definition", "metrics", "config_semantics"):
+            _verified_copy(explicit_snapshot, name, snapshot["definitions"][name])
+    except SnapshotError as exc:
+        raise QueryError(exc.code, str(exc)) from exc
+    except KeyError as exc:
+        raise QueryError("SNAPSHOT_DEPENDENCY_MISSING", "快照缺少配置和指标口径。") from exc
+
+    refresh_info = {"requested": False, "performed": False, "status": "not_requested"}
     max_age_hours = float(request.get("max_age_hours") or MAX_AGE_HOURS_DEFAULT)
-
-    # Refresh first when explicitly requested; the returned snapshot becomes the query input.
-    refresh_info = {"requested": refresh_requested, "performed": False, "status": "not_requested"}
-    refreshed_snapshot: dict | None = None
-    if refresh_requested:
-        schema = definition_root / "shared" / "schema"
-        resolve_vehicle(request.get("vehicle") or "", load_json(schema / "business_definition.json"))
-        resolve_metric(request.get("metric") or "locked_orders", load_json(schema / "metrics.json").get("metrics") or {})
-        try:
-            refreshed_snapshot = refresh_and_snapshot(
-                business_root=business_root,
-                python=request.get("python") or "",
-                timeout=float(request.get("refresh_timeout") or 900),
-            )
-            refresh_info = {
-                "requested": True,
-                "performed": True,
-                "status": "success",
-                "snapshot_dir": refreshed_snapshot["directory"],
-                "jobs": refreshed_snapshot.get("jobs", []),
-            }
-        except Exception as exc:
-            refresh_info = {
-                "requested": True,
-                "performed": False,
-                "status": "failed",
-                "error": str(exc),
-                "fallback": "existing_snapshot",
-            }
-            warnings.append(f"刷新失败，已回退到现有快照：{exc}")
-
-    snapshot: dict
-    if refreshed_snapshot is not None:
-        snapshot = refreshed_snapshot
-    else:
-        try:
-            snapshot = discover_snapshot(cwd, state_dir, explicit_snapshot)
-        except QueryError:
-            raise
-        except Exception as exc:
-            warnings.append(f"快照发现失败，回退到 live dataset：{exc}")
-            snapshot = {}
-        if not snapshot:
-            snapshot = live_snapshot(
-                business_root,
-                "未发现工单 analysisSnapshot，回退到生产 checkout 的 dataset/（非快照一致性读取）",
-            )
 
     def definition_path(name: str) -> Path:
         pinned = snapshot.get("definitions", {}).get(name, {}).get("path")
-        if pinned:
-            return Path(snapshot["directory"]) / pinned
-        return definition_root / "shared" / "schema" / f"{name}.json"
+        return Path(snapshot["directory"]) / pinned
 
     bdef_path = definition_path("business_definition")
     metrics_path = definition_path("metrics")
@@ -1250,8 +1126,27 @@ def run_query(request: dict) -> dict:
     metrics = (load_json(metrics_path) or {}).get("metrics") or {}
     semantics = load_json(semantics_path) if semantics_path.exists() else {}
 
-    vehicle = resolve_vehicle(request.get("vehicle") or "", bdef)
-    metric = resolve_metric(request.get("metric") or "locked_orders", metrics)
+    target = request.get("vehicle") or ""
+    if norm_text(target) in {"大f", "大f车", "大f全系", "大f家族"}:
+        target = "LS9全系"
+    vehicle = resolve_vehicle(target, bdef)
+    raw_metric = request.get("metric") or "locked_orders"
+    if norm_text(raw_metric) in {"retained_locked_orders", "留存锁单", "留存锁单量", "未退款锁单"}:
+        metric = {**resolve_metric("locked_orders", metrics), "key": "留存锁单", "input": raw_metric}
+    else:
+        metric = resolve_metric(raw_metric, metrics)
+    official = service_request(request, vehicle, metric)
+    if official is not None:
+        return run_service_query(business_root, snapshot, official, vehicle, metric)
+    if metric["key"] == "留存锁单":
+        raise QueryError("UNSUPPORTED_METRIC", "留存锁单只支持 Service V1 的时间窗口和筛选范围。")
+    try:
+        _, paths, _ = read_verified_snapshot(explicit_snapshot, ["order_data", "config_attribute"],
+                                             ["business_definition", "metrics", "config_semantics"])
+        for name, path in paths.items():
+            snapshot["datasets"][name]["path"] = str(path)
+    except SnapshotError as exc:
+        raise QueryError(exc.code, str(exc)) from exc
     launch_open = request.get("time_window") == "since_launch_open"
 
     order_info = snapshot["datasets"].get("order_data")
@@ -1609,7 +1504,7 @@ def run_query(request: dict) -> dict:
     if not order_fresh:
         warnings.append(
             f"order_data 业务截止 {display_ts(metric_cutoff)} 已 {order_age_hours}h，超过 {max_age_hours}h 新鲜度阈值；"
-            "如需最新数据请显式设置 refresh=true"
+            "如需刷新请走受权 Business Job"
         )
     if missing:
         warnings.append(f"{missing} 单缺失 {dimension['label']}，已从占比分母中排除并单独报告")
@@ -1888,120 +1783,7 @@ def build_filter_rules(vehicle: dict, metric: dict, time_window: dict, request: 
 
 
 # ---------------------------------------------------------------------------
-# Controlled refresh + snapshot
-# ---------------------------------------------------------------------------
-
-
-def _python_for_refresh(business_root: Path, requested: str) -> Path:
-    if requested:
-        path = Path(requested).expanduser()
-        if path.exists():
-            return path
-    candidate = business_root / ".venv" / "bin" / "python"
-    if candidate.exists():
-        return candidate
-    return Path(sys.executable)
-
-
-def _run_service_job(python: Path, business_root: Path, job_id: str, timeout: float) -> dict:
-    command = [str(python), "-m", "jobs.cli", "--job", job_id, "--format", "json"]
-    completed = subprocess.run(
-        command,
-        cwd=str(business_root),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-    )
-    payload = find_json_object(completed.stdout) or find_json_object(completed.stderr)
-    if payload is None:
-        raise QueryError(
-            "REFRESH_FAILED",
-            f"{job_id} 未返回 JSON（exit {completed.returncode}）：{(completed.stderr or completed.stdout)[-600:]}",
-        )
-    status = str(payload.get("status") or "")
-    if status not in {"success", "no_new_data"}:
-        raise QueryError(
-            "REFRESH_FAILED",
-            f"{job_id} 状态 {status or 'unknown'}：{payload.get('error') or payload.get('summary') or ''}",
-            job=job_id,
-        )
-    if not payload.get("run_id"):
-        raise QueryError("REFRESH_FAILED", f"{job_id} 成功但缺少 run_id，无法创建一致性快照")
-    return payload
-
-
-def refresh_and_snapshot(*, business_root: Path, python: str, timeout: float) -> dict:
-    if not (business_root / "jobs" / "production.py").exists():
-        raise QueryError(
-            "REFRESH_UNAVAILABLE",
-            f"生产 checkout 缺少 jobs/production.py：{business_root}",
-        )
-    if not (business_root / "jobs" / "snapshot.py").exists():
-        raise QueryError(
-            "REFRESH_UNAVAILABLE",
-            f"生产 checkout 缺少 jobs/snapshot.py：{business_root}",
-        )
-    interpreter = _python_for_refresh(business_root, python)
-    started = time.perf_counter()
-    daily = _run_service_job(interpreter, business_root, "data_refresh_daily", timeout)
-    config = _run_service_job(interpreter, business_root, "data_refresh_config_attribute", timeout)
-    snapshot_dir = business_root / "outputs" / "order_config_ratio" / "snapshots" / uuid.uuid4().hex
-    snapshot_dir.mkdir(parents=True, exist_ok=False)
-    command = [
-        str(interpreter),
-        "-m",
-        "jobs.snapshot",
-        "--destination",
-        str(snapshot_dir),
-        "--dataset",
-        "order_data",
-        "--dataset",
-        "config_attribute",
-        "--run-id",
-        str(daily["run_id"]),
-        "--run-id",
-        str(config["run_id"]),
-    ]
-    completed = subprocess.run(
-        command,
-        cwd=str(business_root),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-    )
-    payload = find_json_object(completed.stdout)
-    if completed.returncode != 0 or payload is None:
-        raise QueryError(
-            "SNAPSHOT_FAILED",
-            f"jobs.snapshot 失败（exit {completed.returncode}）：{(completed.stderr or completed.stdout)[-600:]}",
-        )
-    manifest = {
-        "version": snapshot_dir.name,
-        "created_at": display_ts(now_local()),
-        "source": "order_config_ratio.refresh_and_snapshot",
-        "datasets": payload,
-    }
-    (snapshot_dir / "snapshot.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    snapshot = load_snapshot_dir(snapshot_dir, "refreshed_snapshot")
-    snapshot["jobs"] = [
-        {"job": "data_refresh_daily", "run_id": daily.get("run_id"), "status": daily.get("status")},
-        {"job": "data_refresh_config_attribute", "run_id": config.get("run_id"), "status": config.get("status")},
-    ]
-    snapshot["selected_because"] = (
-        "按请求执行 data_refresh_daily + data_refresh_config_attribute，"
-        "并用同批 run_id 通过 jobs.snapshot 绑定的一致性快照"
-    )
-    snapshot["refresh_seconds"] = round(time.perf_counter() - started, 1)
-    return snapshot
-
-
-# ---------------------------------------------------------------------------
-# Entrypoint
+# CLI
 # ---------------------------------------------------------------------------
 
 

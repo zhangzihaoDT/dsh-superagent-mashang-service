@@ -120,7 +120,10 @@ export function apply(ctx) {
 
 `version` / `datasets[id].path` / `rows` / `size_bytes` / `file_mtime` /
 `data_asof` / `data_asof_column` 与既有 `jobs.snapshot` 清单一致，因此
-`order-config-ratio` 的 `query.py` 可以直接把快照目录当作 `snapshot_dir` 读取。
+Native 工具可把已登记的快照目录作为 `snapshot_dir`。配置 Mix 调用前通过
+Data Prepare 核验 copy manifest，必要时把显式绑定的旧快照转换为 copy，
+再由 `query.py` 调用 Service 固定入口。Fast Path 使用同一套准备代码，按查询声明所需
+数据和规则，保留哈希与业务截止。
 
 ## 生产刷新边界
 

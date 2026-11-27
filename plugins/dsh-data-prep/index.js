@@ -28,7 +28,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
-import { chmod, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, utimes } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -40,7 +40,8 @@ const VERSION = '0.1.0'
 const MANIFEST_VERSION = 1
 const HOUR = 3_600_000
 const HERE = dirname(fileURLToPath(import.meta.url))
-const PROBE_SCRIPT = join(HERE, 'dataset_probe.py')
+const PROBE_SCRIPT = existsSync(join(HERE, 'dataset_probe.py'))
+  ? join(HERE, 'dataset_probe.py') : join(HERE, '../plugins/dsh-data-prep/dataset_probe.py')
 const CATALOG_TTL_MS = 30_000
 const exec = promisify(execFile)
 
@@ -615,12 +616,12 @@ async function datasetRecord(settings, spec, destination, source, requirements, 
   return record
 }
 
-async function copyDefinitions(settings, definitionRoot, requirements, directory, signal) {
+async function copyDefinitions(settings, definitionRoot, requirements, directory, signal, pinned) {
   const records = {}
   for (const id of requirements.definitions) {
     const definition = settings.definitions.find((item) => item.id === id)
     if (!definition) throw new Error(`未知口径定义：${id}；可用：${settings.definitions.map((item) => item.id).join('、')}`)
-    const source = sourcePath({ businessRoot: definitionRoot }, definition.path)
+    const source = pinned?.definitions[id].path ?? sourcePath({ businessRoot: definitionRoot }, definition.path)
     const relative = isAbsolute(definition.path) ? definition.id + extname(definition.path) : definition.path
     const destination = join(directory, 'definitions', relative)
     await copyReadOnly(source, destination, signal, settings.copyTimeoutMs)
@@ -635,6 +636,7 @@ async function copyDefinitions(settings, definitionRoot, requirements, directory
       sha256: await sha256(destination, signal),
       read_only: (info.mode & 0o222) === 0,
     }
+    if (pinned && records[id].sha256 !== pinned.definitions[id].sha256) throw new Error(`指定快照的 ${id} 规则在复制期间变化`)
   }
   return records
 }
@@ -844,7 +846,7 @@ async function linkAnalysisSnapshot(settings, requirements, catalog, definitionR
   }
 }
 
-async function createSnapshot(settings, requirements, catalog, definitionRoot, now, signal) {
+async function createSnapshot(settings, requirements, catalog, definitionRoot, now, signal, pinned) {
   const id = randomUUID()
   const directory = join(settings.snapshotsDir, id)
   await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -855,13 +857,25 @@ async function createSnapshot(settings, requirements, catalog, definitionRoot, n
     for (const id of requirements.datasets) {
       signal?.throwIfAborted?.()
       const spec = byId.get(id)
-      const source = sourcePath(settings, spec.path)
+      const entry = pinned?.datasets?.[id]
+      if (pinned && !entry) throw new Error(`指定快照缺少 ${id}`)
+      const allowedDirectory = entry && pinned.mode === 'link' ? pinned.subject?.directory : pinned?.directory
+      const source = entry ? resolve(pinned.directory, entry.path) : sourcePath(settings, spec.path)
+      if (entry) {
+        const info = await lstat(source)
+        if (dirname(source) !== allowedDirectory || await realpath(source) !== source ||
+            !info.isFile() || (info.mode & 0o222) !== 0 || info.size !== entry.size_bytes ||
+            (entry.sha256 && await sha256(source, signal) !== entry.sha256)) {
+          throw new Error(`指定快照的 ${id} 完整性校验失败`)
+        }
+      }
       const destination = join(directory, `${id}${extname(spec.path)}`)
       await copyReadOnly(source, destination, signal, settings.copyTimeoutMs)
       datasets[id] = await datasetRecord(settings, spec, destination, source, requirements, now, signal)
+      if (entry?.sha256 && datasets[id].sha256 !== entry.sha256) throw new Error(`指定快照的 ${id} 在复制期间变化`)
       if (datasets[id].probe_warning) warnings.push(`${id}: ${datasets[id].probe_warning}`)
     }
-    const definitions = await copyDefinitions(settings, definitionRoot, requirements, directory, signal)
+    const definitions = await copyDefinitions(settings, definitionRoot, requirements, directory, signal, pinned?.preserveDefinitions ? pinned : undefined)
     const manifest = manifestOf({
       id,
       directory,
@@ -874,6 +888,7 @@ async function createSnapshot(settings, requirements, catalog, definitionRoot, n
       definitions,
       now,
       warnings,
+      ...(pinned && { subject: { kind: 'pinned_snapshot', version: pinned.version, directory: pinned.directory } }),
     })
     const verification = await verifyManifest(settings, manifest, requirements.datasets, requirements.definitions, signal)
     if (!verification.ok) throw new Error(`新快照自检失败：${verification.mismatches.map((item) => item.reason).join('；')}`)
@@ -909,6 +924,9 @@ function incompleteResult(requirements, missingDatasets, missingDefinitions, cat
 
 async function ensureSnapshot(settings, requirements, options, signal) {
   if (!settings.snapshotsDir) throw new Error('数据准备插件缺少 stateDir：设置 DSH_HOME/DSH_PROFILE 或插件 config.stateDir。')
+  await mkdir(settings.snapshotsDir, { recursive: true, mode: 0o700 })
+  // The Service contract checks canonical absolute file paths, including the manifest's parent.
+  settings.snapshotsDir = await realpath(settings.snapshotsDir)
   const catalog = await readCatalog(settings, signal)
   const byId = limitByCatalog(catalog)
   const unknownDatasets = requirements.datasets.filter((id) => !byId.has(id))
@@ -917,6 +935,27 @@ async function ensureSnapshot(settings, requirements, options, signal) {
   if (unknownDefinitions.length) throw new Error(`未知口径定义：${unknownDefinitions.join('、')}；可用：${settings.definitions.map((item) => item.id).join('、')}`)
   const definitionRoot = resolve(options.definitionRoot ?? settings.businessRoot)
   const now = options.now ?? new Date()
+
+  if (options.snapshotDirectory) {
+    const directory = await realpath(resolve(options.snapshotDirectory))
+    const snapshots = [...await listSnapshotManifests(settings), ...await listAnalysisSnapshots(settings)]
+    const known = snapshots.find(snapshot => snapshot.directory === directory)
+    if (!known) throw new Error('指定快照不属于已登记的数据准备或刷新绑定')
+    const pinned = { ...await readJson(join(directory, 'snapshot.json')), directory }
+    const hasRules = requirements.definitions.every(id => pinned.definitions?.[id]?.sha256)
+    if (pinned.mode === 'copy' && hasRules) {
+      const verification = await verifyManifest(settings, pinned, requirements.datasets, requirements.definitions, signal)
+      if (!verification.ok) throw new Error('指定 copy 快照校验失败')
+      return snapshotResult(pinned, requirements, settings, catalog, now, { reused: true })
+    }
+    // Linked Data Prepare snapshots already pin definitions. Preserve them when materializing the linked datasets.
+    if (pinned.mode === 'link' && hasRules) {
+      const verification = await verifyManifest(settings, pinned, requirements.datasets, requirements.definitions, signal)
+      if (!verification.ok) throw new Error('指定 link 快照校验失败')
+      pinned.preserveDefinitions = true
+    }
+    return await createSnapshot(settings, requirements, catalog, definitionRoot, now, signal, pinned)
+  }
 
   const missingDatasets = requirements.datasets
     .map((id) => byId.get(id))
@@ -932,6 +971,7 @@ async function ensureSnapshot(settings, requirements, options, signal) {
 
   if (options.snapshotId) {
     const manifest = await readSnapshotById(settings, options.snapshotId)
+    if (options.copyOnly && manifest.mode !== 'copy') throw new Error('指定快照必须是 copy 模式')
     const providedDatasets = Object.keys(manifest.datasets ?? {})
     const providedDefinitions = Object.keys(manifest.definitions ?? {})
     const missingPinned = requirements.datasets.filter((id) => !providedDatasets.includes(id))
@@ -944,7 +984,7 @@ async function ensureSnapshot(settings, requirements, options, signal) {
 
   const warnings = []
   const manifests = await listSnapshotManifests(settings)
-  const analyses = settings.reuseAnalysisSnapshots ? await listAnalysisSnapshots(settings) : []
+  const analyses = !options.copyOnly && settings.reuseAnalysisSnapshots ? await listAnalysisSnapshots(settings) : []
   const candidates = [
     ...manifests.map((manifest) => ({ kind: 'data_prep', created_at: manifest.created_at, manifest })),
     ...analyses.map((snapshot) => ({ kind: 'analysis_snapshot', created_at: snapshot.created_at, snapshot })),
@@ -954,6 +994,7 @@ async function ensureSnapshot(settings, requirements, options, signal) {
     signal?.throwIfAborted?.()
     if (candidate.kind === 'data_prep') {
       const manifest = candidate.manifest
+      if (options.copyOnly && manifest.mode !== 'copy') continue
       const providedDatasets = Object.keys(manifest.datasets ?? {})
       if (requirements.datasets.some((id) => !providedDatasets.includes(id))) continue
       const providedDefinitions = Object.keys(manifest.definitions ?? {})
@@ -1201,11 +1242,12 @@ const TOOL_PARAMETERS = {
   additionalProperties: false,
 }
 
-export function apply(ctx, config = {}) {
-  const settings = settingsOf(config)
-  const declared = new Map()
+export function createDataPreparation(config = {}) {
+  return dataPreparationService(settingsOf(config), new Map())
+}
 
-  const service = {
+function dataPreparationService(settings, declared) {
+  return {
     /**
      * Prepare or reuse one read-only snapshot for a requirement profile or an
      * explicit requirement object. Data conditions (a missing file) return
@@ -1218,6 +1260,8 @@ export function apply(ctx, config = {}) {
       const resolved = resolveRequirements(requirements, settings, catalog, profilesOf(settings, declared))
       return await ensureSnapshot(settings, resolved, {
         snapshotId: options.snapshotId ?? options.snapshot_id,
+        snapshotDirectory: options.snapshotDirectory,
+        copyOnly: options.copyOnly,
         definitionRoot: options.definitionRoot ?? options.definition_root ?? chooseDefinitionRoot(options.cwd, settings),
       }, options.signal)
     },
@@ -1256,6 +1300,12 @@ export function apply(ctx, config = {}) {
     },
   }
 
+}
+
+export function apply(ctx, config = {}) {
+  const settings = settingsOf(config)
+  const declared = new Map()
+  const service = dataPreparationService(settings, declared)
   ctx.provide('dataPreparation', service)
 
   const definition = {

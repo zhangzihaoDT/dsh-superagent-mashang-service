@@ -318,7 +318,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/memory.ts` | `MemoryRepositories`: the Store's repositories in memory, in the Store's order and with its nested rollback, for domain tests |
 | `src/core/index.ts` | The core's exports |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
-| `src/app/business-jobs.ts` | The controlled production job path: the registered `data_refresh_daily` job, the production checkout, Source-allowlist authorization, direct execution, detached run and recovery of a settled service record |
+| `src/app/business-jobs.ts`, `refresh-receipt.ts` | Production refresh registry, authorization by Source and write scope, stable run ID, detached execution, Service status recovery, and V1/V2 receipt delivery |
+| `src/app/service-query-params.ts`, `service-queries.ts` | Read-only Service V1 request mapping, copy snapshot binding, run deduplication, receipt verification and fixed replies |
 | `src/app/managed-projects.ts` | Host-side production checkout registry and CPCA Capability grants |
 | `src/app/cpca-intent.ts`, `business-job-route.ts` | Local parameter validation and allowlist-authorized dispatch through the durable queue |
 | `src/app/cpca-capabilities.ts` | Offline v1 receipt validation and byte-level Knbase to Data handoff |

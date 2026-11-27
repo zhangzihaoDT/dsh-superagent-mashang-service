@@ -7,12 +7,14 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
+import { link, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Settings } from '../policy.ts'
 import { allowedSender } from '../policy.ts'
 import { liveTicket, type Ticket, type TicketInput, type Trigger } from '../core/index.ts'
+import { requestText } from './cpca-intent.ts'
+import { acceptRefreshReceipt, refreshMessage } from './refresh-receipt.ts'
 import { businessRoot } from './managed-projects.ts'
 
 export { businessRoot }
@@ -28,6 +30,7 @@ interface BusinessJobSpec {
   refreshScope: RegExp
   approval: BusinessJobApproval
   datasets: readonly BusinessDatasetId[]
+  contractVersion: 1 | 2
 }
 
 /** The only production jobs the agent may start. The service repository declares the matching `jobs` entry. */
@@ -36,9 +39,19 @@ const TP_MIX_DATASET_IDS = ['tp_mix_brand_monthly', 'tp_mix_geo_monthly', 'tp_mi
 export const BUSINESS_DATASET_IDS = ['order_data', 'assign_data', 'config_attribute', 'lock_attribution', ...TP_MIX_DATASET_IDS] as const
 export type BusinessDatasetId = typeof BUSINESS_DATASET_IDS[number]
 export const BUSINESS_JOB_IDS = ['data-refresh-daily', 'data-refresh-config-attribute', 'data-refresh-lock-attribution',
-  'update-tp-and-mix-ways-dataset'] as const
+  'update-tp-and-mix-ways-dataset', 'data-refresh-order-data'] as const
 export type BusinessJobId = typeof BUSINESS_JOB_IDS[number]
 export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
+  'data-refresh-order-data': {
+    serviceJob: 'data_refresh_order_data',
+    label: '刷新订单数据',
+    target: 'data-refresh-order-data',
+    description: 'Refreshes order_data only, including a standalone request to refresh order data without other datasets.',
+    refreshScope: /^(?:订单(?:数据(?:集)?|表)|order_data)$/i,
+    approval: 'none',
+    datasets: ['order_data'],
+    contractVersion: 2,
+  },
   'update-tp-and-mix-ways-dataset': {
     serviceJob: 'update_tp_and_mix_ways_dataset',
     label: '刷新 TP&MIX-ways 乘用车上险数据',
@@ -47,15 +60,17 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     refreshScope: /^TP\s*&\s*MIX[- ]ways\s*(?:乘用车)?上险数据$/i,
     approval: 'none',
     datasets: [...TP_MIX_DATASET_IDS],
+    contractVersion: 1,
   },
   'data-refresh-daily': {
     serviceJob: 'data_refresh_daily',
     label: '刷新订单与下发线索（daily scope）',
     target: 'data-refresh-daily',
     description: 'Runs make data-refresh-daily, then make data-status in the production checkout.',
-    refreshScope: /^(?:每日)?订单\s*[与和及、]\s*下发线索$|^daily scope$/i,
+    refreshScope: /^(?:(?:每日)?订单(?:数据|表)?\s*[与和及、]\s*(?:下发)?线索(?:数据|表)?|daily scope)$/i,
     approval: 'none',
     datasets: ['order_data', 'assign_data'],
+    contractVersion: 2,
   },
   'data-refresh-config-attribute': {
     serviceJob: 'data_refresh_config_attribute',
@@ -65,6 +80,7 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     refreshScope: /^(?:配置数据|config_attribute)$/i,
     approval: 'none',
     datasets: ['config_attribute'],
+    contractVersion: 1,
   },
   'data-refresh-lock-attribution': {
     serviceJob: 'data_refresh_lock_attribution',
@@ -74,7 +90,40 @@ export const BUSINESS_JOBS: Record<BusinessJobId, BusinessJobSpec> = {
     refreshScope: /^(?:锁单归因(?:数据)?|lock_attribution)$/i,
     approval: 'none',
     datasets: ['lock_attribution'],
+    contractVersion: 2,
   },
+}
+
+const refreshVerb = /^(?:请\s*)?(?:先\s*)?(?:仅\s*|只\s*)?(?:更新|刷新|同步|update\s+|refresh\s+)(?:一下)?\s*/i
+
+function directRefreshCommand(job: BusinessJobId, text: string): boolean {
+  return new RegExp(`^(?:/job|run)\\s+${job}$`, 'i').test(text.trim())
+}
+
+/** A standalone write request must name the exact registered scope before it can reach the queue. */
+export function refreshIntent(job: BusinessJobId, text: string): boolean {
+  text = text.normalize('NFKC').trim().replace(/[。.!！]$/, '')
+  if (directRefreshCommand(job, text) || text === BUSINESS_JOBS[job].label) return true
+  if (!refreshVerb.test(text)) return false
+  const scope = text.replace(refreshVerb, '')
+    .replace(/[,，;；]?(?:完成后)?(?:请)?(?:告诉我|告知|返回|报告|给出)(?:最新)?(?:订单)?数据(?:截止|更新至)(?:到)?(?:什么时间|什么时候|时间)?[？?]?$/, '')
+  const orderOnly = /[,，;；]?(?:只(?:更新|刷新)(?:订单(?:表|数据(?:集)?)|order_data)|(?:无需|不要|不)(?:更新|刷新)(?:其他(?:数据|表)|(?:下发)?线索(?:数据)?(?:[、及和与]配置(?:数据)?(?:[、及和与]归因(?:数据)?)?)?))$/i
+  return BUSINESS_JOBS[job].refreshScope.test((job === 'data-refresh-order-data' ? scope.replace(orderOnly, '') : scope).trim())
+}
+
+function nativeWriteIntent(job: BusinessJobId, text: string): boolean {
+  if (refreshIntent(job, text)) return true
+  // Conflicting limitations need a complete, recognized standalone scope.
+  if (/(?:不要|不必|无需|不用|不得|禁止|不|只|仅)\s*(?:再\s*)?(?:更新|刷新|同步)/.test(text)) return false
+  const clauses = text.normalize('NFKC').split(/[,，;；。\n]|(?:然后|再|并)(?=(?:查|查询|看|统计|重算|计算|分析|更新|刷新))/)
+  const refreshes = clauses.map(clause => clause.trim())
+  if (!refreshVerb.test(refreshes[0] ?? '')) return false
+  for (const clause of refreshes) {
+    if (!refreshVerb.test(clause)) break
+    if (refreshIntent(job, clause) || (job === 'data-refresh-config-attribute' &&
+        /^(?:LS[689]|[CD]M[0-9]|L[67])(?:\s*NEO)?\s*配置(?:表|数据(?:集)?)?$/i.test(clause.replace(refreshVerb, '')))) return true
+  }
+  return false
 }
 
 /** Terminal service states; anything else means the service job has not settled. */
@@ -93,6 +142,8 @@ export interface BusinessJobLast {
   serviceRecordPath?: string
   summary?: string
   error?: string
+  serviceRoot?: string
+  receipt?: BusinessJobRun
 }
 export interface RefreshSnapshotPlan {
   jobs: BusinessJobId[]
@@ -122,6 +173,7 @@ export interface BusinessJobsOptions {
   settings?: () => Settings
   now?: () => Date
   snapshot?: typeof snapshotDatasets
+  observe?: typeof observeServiceJob
   /** Test seam: replaces the detached service-job launcher. */
   run?: (job: BusinessJobId, input: { root: string; runId: string; requestedBy: string; signal: AbortSignal }) => Promise<BusinessJobRun>
 }
@@ -176,16 +228,28 @@ async function tail(path: string, limit = 6000): Promise<string> {
   } catch { return '' }
 }
 
-/** The last JSON object a service job printed, such as its structured failure before it wrote a run record. */
-async function lastJson(path: string): Promise<BusinessJobRun | undefined> {
-  const text = await tail(path, 20_000)
-  for (const line of text.trim().split('\n').reverse()) {
-    try {
-      const value = JSON.parse(line) as unknown
-      if (value && typeof value === 'object' && !Array.isArray(value)) return value as BusinessJobRun
-    } catch { /* Not a JSON line. */ }
-  }
-  return undefined
+async function cliReceipt(path: string): Promise<BusinessJobRun | undefined> {
+  const text = await tail(path, 8 * 1024 * 1024)
+  const start = text.search(/^\{/m)
+  try { return start < 0 ? undefined : (JSON.parse(text.slice(start)) as { summary_json?: BusinessJobRun }).summary_json }
+  catch { return undefined }
+}
+
+async function serviceRecordCommand(action: 'status' | 'recover', spec: BusinessJobSpec, root: string, runId: string, signal: AbortSignal): Promise<BusinessJobRun | undefined> {
+  const { stdout } = await exec(join(root, '.venv/bin/python'), [
+    '-B', '-m', 'jobs.production', action, spec.target, '--repo-root', root, '--run-id', runId,
+  ], { cwd: root, signal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }).catch(error => ({ stdout: String(error.stdout ?? '') }))
+  try {
+    const record = JSON.parse(stdout) as BusinessJobRun
+    return record.run_id === runId && record.job === spec.target ? record : undefined
+  } catch { return undefined }
+}
+
+async function observeServiceJob(job: BusinessJobId, root: string, runId: string, signal: AbortSignal): Promise<BusinessJobRun | undefined> {
+  const spec = BUSINESS_JOBS[job]
+  const record = await serviceRecordCommand('status', spec, root, runId, signal)
+  if (record?.status !== 'running') return record
+  return await serviceRecordCommand('recover', spec, root, runId, signal) ?? record
 }
 
 /**
@@ -193,6 +257,7 @@ async function lastJson(path: string): Promise<BusinessJobRun | undefined> {
  * A host restart or an aborted tool call does not kill the business job; `status` can recover it.
  */
 export async function launchServiceJob(job: BusinessJobId, input: { root: string; runId: string; requestedBy: string; signal: AbortSignal }, stateDir: string): Promise<BusinessJobRun> {
+  input.signal.throwIfAborted()
   const spec = BUSINESS_JOBS[job]
   const python = join(input.root, '.venv/bin/python')
   const logDirectory = join(stateDir, 'business-jobs')
@@ -200,6 +265,7 @@ export async function launchServiceJob(job: BusinessJobId, input: { root: string
   const logPath = join(logDirectory, `${input.runId}.log`)
   const handle = await open(logPath, 'a', 0o600)
   try {
+    input.signal.throwIfAborted()
     const child = spawn(python, ['-m', 'jobs.cli', '--job', spec.serviceJob, '--format', 'json'], {
       cwd: input.root,
       detached: true,
@@ -216,11 +282,13 @@ export async function launchServiceJob(job: BusinessJobId, input: { root: string
       if (record && terminal(record.status)) return { ...record, record_path: recordPath }
       if (spawnError) return { status: 'failed', run_id: input.runId, error: `无法启动服务 Job：${spawnError.message}`, log: await tail(logPath) }
       if (input.signal.aborted) return { status: 'running', run_id: input.runId, record_path: recordPath, error: '工具调用已取消；生产任务继续运行，可用 status 恢复' }
-      if (Date.now() >= deadline) return { status: 'timeout', run_id: input.runId, record_path: recordPath, error: `等待生产任务超过 ${RUN_LIMIT_MS / 60_000} 分钟` }
-      if (child.exitCode !== null && !record) {
-        const logged = await lastJson(logPath)
-        return { status: 'failed', run_id: input.runId,
-          error: logged?.error ?? `服务 Job 退出码 ${child.exitCode} 且没有运行记录`, log: await tail(logPath) }
+      if (Date.now() >= deadline) return { status: 'running', run_id: input.runId, record_path: recordPath, error: `等待生产任务超过 ${RUN_LIMIT_MS / 60_000} 分钟` }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        if (record) return { ...record, record_path: recordPath }
+        const inner = await cliReceipt(logPath)
+        if (inner?.run_id === input.runId && inner.job === spec.target && terminal(inner.status)) return inner
+        return { status: 'running', run_id: input.runId, record_path: recordPath,
+          error: `Service CLI 已退出，尚无可核验的同编号业务回执` }
       }
       await sleep(POLL_MS)
     }
@@ -283,6 +351,9 @@ export class BusinessJobs {
     if (ticket.mandate.strength !== 'explicit') throw new Error('只有被明确授权的工单可以执行生产任务；推断任务不允许。')
     const requester = this.requester(ticket, triggerId)
     this.authorizeJobs(requester, jobs)
+    if (requester.meta.forwarded || requester.meta.attachment || jobs.some(job => !nativeWriteIntent(job, requestText(requester)))) {
+      throw new Error('原请求未明确授权所选刷新范围。')
+    }
     return requester
   }
 
@@ -317,7 +388,7 @@ export class BusinessJobs {
       const refreshStart = performance.now()
       for (const job of jobs) {
         signal.throwIfAborted()
-        const run = await this.runJob(record, job, root, triggerLabel(requester).slice(0, 200), signal)
+        const run = await this.runJob(record, job, root, requester, signal)
         results.push({ job, run_id: run.runId, ...compactRun(run.result) })
         if (!verified(run.result)) return { status: run.result.status, failed_job: job, refreshes: results,
           timing_ms: { refresh_and_verify: Math.round(performance.now() - refreshStart) } }
@@ -359,58 +430,74 @@ export class BusinessJobs {
       signal.throwIfAborted()
       const root = this.root()
       const record = await this.record(ticket.id)
-      const run = await this.runJob(record, job, root, triggerLabel(requester).slice(0, 200), signal)
+      const run = await this.runJob(record, job, root, requester, signal)
       return { job, run_id: run.runId, status: run.result.status, result: compactRun(run.result) }
     })
   }
 
   /** Launch once on behalf of a Fast Path trigger. An interrupted run can be observed without resubmitting production writes. */
-  async executeTrigger(trigger: Trigger, job: BusinessJobId, signal: AbortSignal): Promise<{ runId: string; status: string }> {
+  async executeTrigger(trigger: Trigger, job: BusinessJobId, signal: AbortSignal): Promise<{ runId: string; status: string; message?: string }> {
     const requestId = `fast-path:${trigger.id}`
     return await this.exclusive(requestId, async () => {
       this.authorizeJobs(trigger, [job])
-      if (!trigger.addressed) throw new Error('生产 Job 需要明确请求。')
+      if (!trigger.addressed || trigger.meta.forwarded || trigger.meta.attachment || !refreshIntent(job, requestText(trigger))) {
+        throw new Error('生产 Job 需要明确授权对应写入范围。')
+      }
       signal.throwIfAborted()
       const record = await this.record(requestId)
-      if (!record.last) {
-        const { runId, result } = await this.runJob(record, job, this.root(), triggerLabel(trigger).slice(0, 200), signal)
-        return { runId, status: result.status ?? 'failed' }
-      }
-      if (record.last.job !== job) throw new Error('同一请求不能切换生产 Job。')
-      const last = await this.recover(record) ?? record.last
-      const expired = Date.now() - Date.parse(last.startedAt) >= RUN_LIMIT_MS
-      return { runId: last.runId, status: last.status === 'running' && expired ? 'interrupted' : last.status }
+      if (record.last && record.last.job !== job) throw new Error('同一请求不能切换生产 Job。')
+      const run = await this.runJob(record, job, this.root(), trigger, signal)
+      const status = typeof run.result.outcome === 'string' ? run.result.outcome : run.result.status ?? 'failed'
+      return { runId: run.runId, status, message: refreshMessage(BUSINESS_JOBS[job], run.result) }
     })
   }
 
-  private async runJob(record: BusinessJobRecord, job: BusinessJobId, root: string, requestedBy: string, signal: AbortSignal): Promise<{ runId: string; result: BusinessJobRun }> {
-    const runId = `dsh-${randomUUID().replaceAll('-', '')}`
-    const startedAt = this.now().toISOString()
-    record.last = {
-      id: runId, job, status: 'running', runId, startedAt, requestedBy,
-      serviceRecordPath: join(root, 'logs/production-jobs/records', `${runId}.json`),
-    }
-    await writeJson(this.path(record.ticketId), record)
-    try {
-      const result = await this.run(job, { root, runId, requestedBy, signal })
-      const status = typeof result.status === 'string' ? result.status : 'failed'
-      record.last = {
-        ...record.last,
-        status,
-        finishedAt: this.now().toISOString(),
-        summary: typeof result.summary === 'string' ? result.summary : undefined,
-        error: typeof result.error === 'string' ? result.error : undefined,
-        serviceRecordPath: typeof result.record_path === 'string' ? result.record_path : record.last.serviceRecordPath,
+  private runPath(runId: string): string { return join(this.options.stateDir, 'business-jobs', 'runs', `${runId}.json`) }
+
+  private async runJob(record: BusinessJobRecord, job: BusinessJobId, root: string, requester: Trigger, signal: AbortSignal):
+    Promise<{ runId: string; result: BusinessJobRun }> {
+    const runId = `dsh-${hash(`${requester.id}:${job}`).slice(0, 40)}`
+    return await this.exclusive(runId, async () => {
+      const spec = BUSINESS_JOBS[job]
+      const path = this.runPath(runId)
+      let last = await readJson<BusinessJobLast>(path)
+      // Fast Path records from v0.2.0 retain their original run ID after an upgrade.
+      if (!last && record.last?.job === job && (record.ticketId.startsWith('fast-path:') ||
+          record.last.requestedBy.startsWith(`trigger/${requester.id}@`))) last = record.last
+      if (last) {
+        record.last = last
+        record.last = (await this.recover(record, signal)) ?? last
+        await writeJson(this.path(record.ticketId), record)
+        return { runId: last.runId, result: record.last.receipt ?? { status: record.last.status, summary: record.last.summary } }
       }
-      await writeJson(this.path(record.ticketId), record)
-      return { runId, result: { ...result, status } }
-    } catch (error) {
-      record.last = {
-        ...record.last, status: 'failed', finishedAt: this.now().toISOString(),
-        error: error instanceof Error ? error.message : String(error),
+      signal.throwIfAborted()
+      const requestedBy = triggerLabel(requester).slice(0, 200)
+      const claimed: BusinessJobLast = {
+        id: runId, job, status: 'running', runId, startedAt: this.now().toISOString(), requestedBy, serviceRoot: root,
+        serviceRecordPath: join(root, 'logs/production-jobs/records', `${runId}.json`),
       }
+      const candidate = `${path}.${randomUUID()}.claim`
+      await writeJson(candidate, claimed)
+      try { await link(candidate, path) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        return { runId, result: { status: 'running' } }
+      } finally { await rm(candidate, { force: true }) }
+      record.last = claimed
       await writeJson(this.path(record.ticketId), record)
-      throw error
+      const result = await this.run(job, { root, runId, requestedBy, signal }).catch((): BusinessJobRun => ({ status: 'running' }))
+      record.last = this.settled(claimed, acceptRefreshReceipt(result, spec, runId))
+      await writeJson(path, record.last)
+      await writeJson(this.path(record.ticketId), record)
+      return { runId, result: record.last.receipt! }
+    })
+  }
+
+  private settled(last: BusinessJobLast, receipt: BusinessJobRun): BusinessJobLast {
+    const status = receipt.status ?? 'failed'
+    return {
+      ...last, status, receipt: compactRun(receipt), finishedAt: status === 'running' ? undefined
+        : typeof receipt.finished_at === 'string' ? receipt.finished_at : this.now().toISOString(),
+      summary: receipt.summary, error: receipt.error,
     }
   }
 
@@ -424,20 +511,22 @@ export class BusinessJobs {
     })
   }
 
-  private async recover(record: BusinessJobRecord): Promise<BusinessJobLast | undefined> {
-    if (record.last?.status === 'running' && record.last.serviceRecordPath) {
-      const service = await readJson<BusinessJobRun>(record.last.serviceRecordPath)
-      if (service && terminal(service.status)) {
-        record.last = {
-          ...record.last,
-          status: String(service.status),
-          finishedAt: typeof service.finished_at === 'string' ? service.finished_at : this.now().toISOString(),
-          summary: typeof service.summary === 'string' ? service.summary : undefined,
-          error: typeof service.error === 'string' ? service.error : undefined,
-        }
-        await writeJson(this.path(record.ticketId), record)
-      }
+  private async recover(record: BusinessJobRecord, signal = AbortSignal.timeout(25_000)): Promise<BusinessJobLast | undefined> {
+    const last = record.last
+    if (!last || (last.status !== 'running' && last.status !== 'interrupted' && !(last.status === 'timeout' && !last.receipt))) return last
+    const spec = BUSINESS_JOBS[last.job]
+    let service = last.serviceRecordPath ? await readJson<BusinessJobRun>(last.serviceRecordPath) : undefined
+    const recordedRoot = last.serviceRoot ?? last.serviceRecordPath?.split('/logs/production-jobs/records/')[0]
+    if (!terminal(service?.status) && recordedRoot) {
+      service = await (this.options.observe ?? observeServiceJob)(last.job, recordedRoot, last.runId, signal)
     }
+    signal.throwIfAborted()
+    const expired = this.now().getTime() - Date.parse(last.startedAt) >= RUN_LIMIT_MS
+    if (terminal(service?.status)) record.last = this.settled(last, acceptRefreshReceipt(service!, spec, last.runId))
+    else if (expired) record.last = this.settled(last, { status: 'interrupted', error: '等待结束后未取得已完成的同编号业务回执' })
+    else return last
+    if (last.serviceRoot) await writeJson(this.runPath(last.runId), record.last)
+    await writeJson(this.path(record.ticketId), record)
     return record.last
   }
 }
@@ -446,7 +535,8 @@ const triggerLabel = (trigger: Pick<Trigger, 'id' | 'actor'>): string => `trigge
 
 /** The part of a service record a worker and its report need; the full record stays in the service log directory. */
 function compactRun(result: BusinessJobRun): Record<string, unknown> {
-  const keys = ['status', 'summary', 'error', 'run_id', 'latest_data_time', 'latest_data_time_by_dataset', 'changed_datasets',
-    'new_data', 'warnings', 'commands', 'duration_s', 'log_path', 'record_path']
+  const keys = ['version', 'contract_version', 'job', 'status', 'outcome', 'summary', 'error', 'run_id',
+    'latest_data_time', 'latest_data_time_by_dataset', 'changed_datasets', 'new_data', 'warnings', 'commands',
+    'duration_s', 'log_path', 'record_path', 'before', 'after', 'dataset_results', 'finished_at', 'recovered', 'git']
   return Object.fromEntries(keys.filter(key => key in result).map(key => [key, result[key]]))
 }

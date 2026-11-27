@@ -29,7 +29,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
   return [
     tool({
       name: 'business_job',
-      description: 'Authorized production jobs and read-only snapshots.',
+      description: 'Run explicitly authorized production refreshes or bind a read-only snapshot. Use data-refresh-order-data for order data only. Daily scope requires orders and assigned leads.',
       schema: z.object({
         operation: z.enum(['run', 'status', 'refresh_snapshot']),
         job_id: z.enum(BUSINESS_JOB_IDS).optional(),

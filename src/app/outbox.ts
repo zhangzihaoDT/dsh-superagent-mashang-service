@@ -28,7 +28,7 @@ export class Outbox implements OutboxPort {
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
     // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu') {
+    if (message.kind === 'reply' && message.channel.source === 'feishu' && !message.businessJobResult) {
       checkedImText(message.text)
       const footer = message.result && message.ticketId ? this.host.resultFooter?.(message.ticketId) : undefined
       if (footer) {

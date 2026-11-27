@@ -28,7 +28,8 @@
     "contracts",
     "prompts",
     "skills",
-    "scripts/probe-dataset.py"
+    "scripts/probe-dataset.py",
+    "plugins/dsh-data-prep/dataset_probe.py"
   ],
   "dsh": {
     "bundle": {

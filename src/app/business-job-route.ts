@@ -1,14 +1,18 @@
 import { key, type Engine, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { KV } from '../kv.ts'
 import { allowedSender } from '../policy.ts'
-import { BUSINESS_JOBS, type BusinessJobs, type BusinessJobId } from './business-jobs.ts'
+import { BUSINESS_JOBS, businessRoot, refreshIntent, type BusinessJobs, type BusinessJobId } from './business-jobs.ts'
 import type { CpcaBriefing } from './cpca-briefing.ts'
 import { cpcaIntent, cpcaNaturalParams, standaloneText } from './cpca-intent.ts'
 import { Later, type EffectPayloads, type Effects } from './effects.ts'
 import { CPCA_INGEST, CPCA_JOB, CPCA_JOB_SPEC, CPCA_REFRESH } from './managed-projects.ts'
+import type { ServiceQueries } from './service-queries.ts'
+import { explicitQuery, naturalQuery, SERVICE_QUERY_IDS, type ServiceQueryId } from './service-query-params.ts'
 import type { Store } from './store.ts'
 import { routeFooter } from './task-planning.ts'
 import type { RegisteredJob, TaskDecisionRecord } from './task-plans.ts'
+
+const isQuery = (job: string): job is ServiceQueryId => SERVICE_QUERY_IDS.some(id => id === job)
 
 const statuses: Record<string, string> = {
   preflight_passed: '预检通过', no_new_data: '数据已是最新', no_new_edition: '数据已更新，最新周度期次未变化',
@@ -25,6 +29,7 @@ export class BusinessJobRoute {
     effects: Pick<Effects, 'handle' | 'enqueue'>
     cpca: Pick<CpcaBriefing, 'run'>
     service: Pick<BusinessJobs, 'executeTrigger'>
+    queries: Pick<ServiceQueries, 'run'>
     send(message: OutboundMessage): void
     listened(trigger: Trigger): boolean
     paused(): boolean
@@ -47,7 +52,9 @@ export class BusinessJobRoute {
     if (cpca) {
       return this.dispatch(trigger, CPCA_JOB, cpca.params && { job: CPCA_JOB, params: cpca.params }, record)
     }
-    const command = /^(?:\/job|run)\s+([\w-]+)(.*)$/is.exec(text.normalize('NFKC'))
+    const command = /^(?:\/job|run)\s+([\w-]+)(.*)$/is.exec(text)
+    const id = command?.[1]?.toLowerCase()
+    if (id && isQuery(id)) return this.dispatch(trigger, id, explicitQuery(id, command?.[2]?.trim() ?? ''), record)
     const job = command?.[1]?.toLowerCase() as BusinessJobId | undefined
     if (!job || !Object.hasOwn(BUSINESS_JOBS, job)) return false
     return this.dispatch(trigger, job, command?.[2]?.trim() ? undefined : { job }, record)
@@ -58,16 +65,17 @@ export class BusinessJobRoute {
       const { params } = cpcaNaturalParams(text)
       return this.dispatch(trigger, job, params && { job, params }, record)
     }
-    const scope = text.normalize('NFKC').trim().match(/^(?:请\s*)?(?:更新|刷新|同步|update\s+|refresh\s+)(.+?)[。.!！]?$/i)?.[1]?.trim()
-    const spec = BUSINESS_JOBS[job]
-    const exact = scope && (scope.toLowerCase() === job || spec.refreshScope.test(scope) || text === spec.label)
-    return this.dispatch(trigger, job, exact ? { job } : undefined, record)
+    if (isQuery(job)) {
+      const command = naturalQuery(job, text, businessRoot())
+      return !!command && this.dispatch(trigger, job, command, record)
+    }
+    return refreshIntent(job, text) && this.dispatch(trigger, job, { job }, record)
   }
 
   private dispatch(trigger: Trigger, job: RegisteredJob, command: EffectPayloads['businessJob'] | undefined, record: TaskDecisionRecord): boolean {
     const { store, engine, effects } = this.host
     store.atomic(() => {
-      const authorized = this.authorized(trigger) && (job === CPCA_JOB || BUSINESS_JOBS[job].approval === 'none')
+      const authorized = this.authorized(trigger) && (job === CPCA_JOB || isQuery(job) || BUSINESS_JOBS[job].approval === 'none')
       const outcome = !authorized ? 'refused' : command ? 'queued' : 'clarification'
       const decision = engine.decide(trigger.id, { kind: 'ignore', evalId: record.decisionId || undefined,
         reason: outcome === 'queued' ? '已转交已注册 Business Job' : outcome === 'clarification' ? 'Business Job 参数需要澄清' : 'Business Job 请求被拒绝',
@@ -83,7 +91,8 @@ export class BusinessJobRoute {
       if (authorized && command) effects.enqueue('businessJob', trigger.id, command)
       else if (authorized) this.reply(trigger, job, job === CPCA_JOB
         ? '请确认要更新 CPCA 数据还是预检现有简报。按文章更新时，请附上一个 HTTPS 公众号原文链接。更新仅支持最新期；绘图和发布属于独立流程。'
-        : `请确认只刷新「${BUSINESS_JOBS[job].label}」，或发送 /job ${job}。`)
+        : isQuery(job) ? `请使用 /job ${job} 后接有效的 Service V1 JSON 对象。`
+          : `请确认只刷新「${BUSINESS_JOBS[job].label}」，或发送 /job ${job}。`)
     })
     return true
   }
@@ -104,6 +113,8 @@ export class BusinessJobRoute {
     let runId: string
     let status: string
     let message: string
+    let timingMs: NonNullable<TaskDecisionRecord['jobResult']>['timingMs']
+    let completedAt: string | undefined
     if (job === CPCA_JOB) {
       const address = trigger.channel?.address
       const origin = trigger.source === 'feishu' && address?.messageId && address.chatId
@@ -119,21 +130,24 @@ export class BusinessJobRoute {
         ? `${statuses[data.status]} · ` : ''
       message = `${CPCA_JOB_SPEC.label}${edition ? `（${edition}${count ? `，${count} 期` : ''}）` : ''} · ${updated}${statuses[status] ?? status}`
       if (status === 'preflight_passed') message += '。本次仅预检，未生成图片或正式发布。'
+    } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
+      const result = await this.host.queries.run(command, id, signal)
+      ;({ runId, status, message, timingMs, completedAt } = result)
     } else {
-      const result = await this.host.service.executeTrigger(trigger, job, signal)
+      const result = await this.host.service.executeTrigger(trigger, command.job, signal)
       if (result.status === 'running') throw new Later('Business Job is still running')
       runId = result.runId
       status = result.status
-      message = `${BUSINESS_JOBS[job].label} · ${statuses[status] ?? status}`
+      message = result.message ?? `${BUSINESS_JOBS[command.job].label} · ${statuses[status] ?? status}`
     }
     signal.throwIfAborted()
     store.atomic(() => {
       const record = store.get(entry)
       const result = record && 'attempts' in record ? {
-        ...record, completedAt: record.completedAt ?? new Date().toISOString(), jobResult: { runId, status },
+        ...record, completedAt: record.completedAt ?? completedAt ?? new Date().toISOString(), jobResult: { runId, status, ...(timingMs && { timingMs }) },
       } : undefined
       if (result) store.set(entry, result)
-      this.reply(trigger, job, `${message}\n运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`)
+      this.reply(trigger, job, `${message}\n运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`, true)
     })
   }
 
@@ -142,7 +156,8 @@ export class BusinessJobRoute {
       !!allowedSender(this.host.store.settings(), trigger.actor)
   }
 
-  private reply(trigger: Trigger, job: RegisteredJob, text: string): void {
-    if (trigger.channel) this.host.send({ id: key(job, trigger.id), channel: trigger.channel, text, kind: 'reply', triggerId: trigger.id })
+  private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true): void {
+    if (trigger.channel) this.host.send({ id: key(job, trigger.id), channel: trigger.channel,
+      text, kind: 'reply', triggerId: trigger.id, ...(businessJobResult && { businessJobResult }) })
   }
 }

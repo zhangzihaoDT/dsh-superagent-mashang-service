@@ -2,6 +2,7 @@
 import type { Trigger } from '../core/index.ts'
 import { BUSINESS_JOBS, type BusinessJobId } from './business-jobs.ts'
 import { CPCA_JOB, CPCA_JOB_SPEC } from './managed-projects.ts'
+import type { ServiceQueryId } from './service-query-params.ts'
 import { requestUrls } from './cpca-intent.ts'
 
 export type PlanSelection = { requested: 'A' | 'B' | 'conflict'; task: string; reason: 'default' | 'explicit' | 'conflict' }
@@ -25,7 +26,7 @@ export interface LegacyTaskPlanRecord {
   pending?: boolean
 }
 
-export type RegisteredJob = BusinessJobId | typeof CPCA_JOB
+export type RegisteredJob = BusinessJobId | ServiceQueryId | typeof CPCA_JOB
 export type RouteChoice = RegisteredJob | 'native'
 export type DecisionUsage = { input: number; output: number; cache?: number; cacheWrite?: number; allowance?: number }
 export interface DecisionAttempt {
@@ -49,7 +50,7 @@ export interface TaskDecisionRecord {
   decidedAt?: string
   completedAt?: string
   deliveredAt?: string
-  jobResult?: { runId: string; status: string }
+  jobResult?: { runId: string; status: string; timingMs?: { prepare: number; query: number } }
   native?: { provider: string; model: string; effort?: string }
 }
 export type TaskPlanRecord = TaskDecisionRecord | LegacyTaskPlanRecord
@@ -57,6 +58,8 @@ export type TaskPlanRecord = TaskDecisionRecord | LegacyTaskPlanRecord
 export const routeChoices: Readonly<Record<RouteChoice, string>> = {
   native: 'Open-ended reasoning, research, explanation, work requiring context, more than one job, or any task not fully covered by one registered job. Includes requests to render paid images or formally publish.',
   [CPCA_JOB]: `${CPCA_JOB_SPEC.label}. Refresh official CPCA weekly passenger vehicle retail data or ingest a WeChat article and optionally preflight the fixed-layout briefing, or preflight an existing edition. Covers conditional preflight if the data is already current. Includes a clearly requested operation with a missing article link so the application can ask for it. No image generation, approval or formal publication.`,
+  'order-config-mix': 'Read-only distribution for one generation or family and one dimension (seat count, power type, product version, order type or exact configured attribute). Metrics are ordinary locks (including refunded), retained locks, deliveries or invoices. Supports launch date/opening, explicit dates, all, last 7/30 days, month/year to date, and fixed order type and test order filters. Power grouping or filtering is limited to seat mix. No comparison across metrics or dimensions, investigation, external publication or refresh.',
+  'launch-lock-summary': 'Read-only cumulative locks since launch for one canonical generation, with overall locks, user cars, user-car share, retained locks, launch time and data cutoff. An explicit as-of day is optional. Use historical refund status only when expressly requested. No family aggregation, monthly breakdown, forecast or refresh.',
   ...Object.fromEntries(Object.entries(BUSINESS_JOBS).filter(([, spec]) => spec.approval === 'none')
     .map(([id, spec]) => [id, `${spec.label}. ${spec.description} Use only for a standalone refresh of exactly this scope.`])) as Record<BusinessJobId, string>,
 }

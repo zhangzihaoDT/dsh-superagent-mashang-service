@@ -48,6 +48,7 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
+import { ServiceQueries } from './service-queries.ts'
 import { BusinessJobs, businessRoot } from './business-jobs.ts'
 import { CpcaBriefing } from './cpca-briefing.ts'
 import { BusinessJobRoute } from './business-job-route.ts'
@@ -143,6 +144,7 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       const jobs = new BusinessJobRoute({ store, get engine() { return runtime.engine }, effects, cpca, service: this.businessJobs,
+        queries: new ServiceQueries(machine.stateDir, businessRoot),
         send: message => this.outbox.send(message), paused: () => this.paused(), signal: this.lifetime,
         listened: trigger => sources.scope(trigger).listened })
       const planning = new TaskPlanning({ store, get engine() { return runtime.engine },

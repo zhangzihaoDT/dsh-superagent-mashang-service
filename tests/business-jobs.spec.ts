@@ -3,13 +3,29 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { BUSINESS_JOBS, BusinessJobs, type BusinessJobRun } from '../src/app/business-jobs.ts'
+import { BUSINESS_JOBS, BusinessJobs, type BusinessJobId, type BusinessJobRun } from '../src/app/business-jobs.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket, Trigger } from '../src/core/index.ts'
 
 const NOW = Date.parse('2026-11-05T06:00:00Z')
 const TRIGGER = 'trigger-1'
 const FOLLOWUP = 'trigger-followup'
+
+function serviceReceipt(job: BusinessJobId, runId: string, status = 'success'): BusinessJobRun {
+  const spec = BUSINESS_JOBS[job]
+  const base = { version: 1, job: spec.target, run_id: runId, status }
+  if (spec.contractVersion === 1) return base
+  const oldHash = 'a'.repeat(64)
+  const newHash = 'b'.repeat(64)
+  const before = Object.fromEntries(spec.datasets.map(id => [id, { sha256: oldHash, validated_cutoff: '2026-11-04T12:00:00' }]))
+  const after = Object.fromEntries(spec.datasets.map(id => [id, {
+    sha256: newHash, validated_cutoff: '2026-11-05T12:00:00', validated_cutoff_column: id === 'order_data' ? 'lock_time' : 'date',
+  }]))
+  const dataset_results = Object.fromEntries(spec.datasets.map(id => [id, { execution_status: 'succeeded',
+    publish_status: 'published', returncode: 0, before_sha256: oldHash, after_sha256: newHash, verified: true, verification_errors: [] }]))
+  return { ...base, contract_version: 2, outcome: status === 'success' ? 'all_succeeded' : status,
+    new_data: status === 'success', before, after, changed_datasets: status === 'success' ? spec.datasets : [], dataset_results }
+}
 
 let directory = ''
 const directories: string[] = []
@@ -24,7 +40,7 @@ function fixture(options: { allowed?: boolean; human?: boolean; now?: () => Date
   })
   const triggers = new Map<string, Trigger>()
   const origin: Trigger = { id: TRIGGER, source: 'feishu', threads: [{ source: 'feishu', id: 'oc_team' }], actor: { source: 'feishu', id: 'ou_alice' },
-    human: options.human !== false, at: new Date(NOW).toISOString(), text: '更新订单数据', meta: {} }
+    human: options.human !== false, at: new Date(NOW).toISOString(), text: '更新订单与下发线索', meta: {} }
   triggers.set(origin.id, origin)
   const ticket = {
     id: 'ticket-1',
@@ -35,9 +51,9 @@ function fixture(options: { allowed?: boolean; human?: boolean; now?: () => Date
     undelivered: [], assignments: [], channels: [], createdAt: origin.at, updatedAt: origin.at, decisionId: 'decision-1',
   } as unknown as Ticket
   const runs: { job: string; input: { root: string; runId: string; requestedBy: string } }[] = []
-  const runner = vi.fn(async (job: string, input: { root: string; runId: string; requestedBy: string }) => {
+  const runner = vi.fn(async (job: BusinessJobId, input: { root: string; runId: string; requestedBy: string }) => {
     runs.push({ job, input })
-    return { status: 'success', summary: '数据更新完成', run_id: input.runId, record_path: join(input.root, 'record.json') } as BusinessJobRun
+    return { ...serviceReceipt(job, input.runId), summary: '数据更新完成', record_path: join(input.root, 'record.json') }
   })
   const jobs = new BusinessJobs({
     stateDir: directory,
@@ -51,7 +67,8 @@ function fixture(options: { allowed?: boolean; human?: boolean; now?: () => Date
 }
 
 it.each([
-  ['data-refresh-daily', '更新订单数据'],
+  ['data-refresh-daily', '更新订单与下发线索'],
+  ['data-refresh-order-data', '更新订单数据'],
   ['update-tp-and-mix-ways-dataset', '更新 TP&MIX-ways 上险数据'],
 ] as const)('routes %s for an allowlisted explicit requester', async (job, request) => {
   const { jobs, ticket, runner, runs, origin } = fixture()
@@ -81,7 +98,7 @@ it('uses the newest human request when no trigger id is supplied', async () => {
   const { jobs, ticket, triggers, runs } = fixture()
   ticket.inputs.push({ id: 'input-followup', kind: 'trigger', triggerId: FOLLOWUP, at: new Date(NOW + 1000).toISOString(), human: true })
   triggers.set(FOLLOWUP, { id: FOLLOWUP, source: 'feishu', threads: [{ source: 'feishu', id: 'oc_team' }], actor: { source: 'feishu', id: 'ou_alice' },
-    human: true, at: new Date(NOW + 1000).toISOString(), text: '更新订单数据', meta: {} })
+    human: true, at: new Date(NOW + 1000).toISOString(), text: '更新订单与下发线索', meta: {} })
   await jobs.execute(ticket, 'data-refresh-daily', undefined, new AbortController().signal)
   expect(runs[0]!.input.requestedBy).toContain(FOLLOWUP)
 })
@@ -115,17 +132,17 @@ it('rejects a non-human origin and does not treat quoted text as a requester', a
 })
 
 it('recovers a settled service record after a host restart', async () => {
-  const { jobs, ticket, directory, triggers, settings } = fixture()
-  const serviceRecord = join(directory, 'logs/production-jobs/records/run.json')
+  const { ticket, directory, triggers, settings } = fixture()
   const running = new BusinessJobs({
     stateDir: directory, root: () => directory, readTrigger: id => triggers.get(id), settings: () => settings,
-    run: async () => ({ status: 'running', run_id: 'run', record_path: serviceRecord }),
+    run: async (_job, input) => ({ status: 'running', run_id: input.runId }),
   })
   const result = await running.execute(ticket, 'data-refresh-daily', TRIGGER, new AbortController().signal)
   expect(result.status).toBe('running')
+  const serviceRecord = join(directory, 'logs/production-jobs/records', `${result.run_id}.json`)
   mkdirSync(join(directory, 'logs/production-jobs/records'), { recursive: true })
-  writeFileSync(serviceRecord, JSON.stringify({ status: 'success', summary: '完成', finished_at: new Date(NOW + 2000).toISOString() }))
-  const recovered = await jobs.status(ticket.id) as { last: { status: string; summary: string } }
+  writeFileSync(serviceRecord, JSON.stringify({ ...serviceReceipt('data-refresh-daily', String(result.run_id)), summary: '完成', finished_at: new Date(NOW + 2000).toISOString() }))
+  const recovered = await running.status(ticket.id) as { last: { status: string; summary: string } }
   expect(recovered.last.status).toBe('success')
   expect(recovered.last.summary).toBe('完成')
 })
@@ -176,8 +193,9 @@ it('routes LS8 Mix inputs through the generic Worker snapshot operation', async 
 })
 
 it('binds a generic snapshot only after all authorized jobs verify and keeps previous versions', async () => {
-  const { directory, triggers, settings, ticket } = fixture()
-  const run = vi.fn().mockResolvedValue({ status: 'success' })
+  const { directory, triggers, settings, ticket, origin } = fixture()
+  origin.text = '刷新配置数据，刷新订单与下发线索'
+  const run = vi.fn(async (job: BusinessJobId, input: { runId: string }) => serviceReceipt(job, input.runId))
   const snapshot = vi.fn().mockResolvedValue({ config_attribute: { path: 'config' }, order_data: { path: 'orders' } })
   const jobs = new BusinessJobs({ stateDir: directory, readTrigger: id => triggers.get(id), settings: () => settings, run, snapshot })
   const signal = new AbortController().signal
@@ -188,7 +206,7 @@ it('binds a generic snapshot only after all authorized jobs verify and keeps pre
   expect(first).toMatchObject({ status: 'success' })
   expect(first).toMatchObject({ snapshot_path: join(first.snapshot.directory, 'snapshot.json'),
     timing_ms: { refresh_and_verify: expect.any(Number), snapshot_and_bind: expect.any(Number) } })
-  run.mockResolvedValueOnce({ status: 'success' }).mockResolvedValueOnce({ status: 'verification_failed' })
+  run.mockImplementationOnce(async (job, input) => serviceReceipt(job, input.runId, 'verification_failed'))
   expect(await execute(['data-refresh-config-attribute', 'data-refresh-daily'])).toMatchObject({
     status: 'verification_failed', failed_job: 'data-refresh-daily',
   })
@@ -197,7 +215,9 @@ it('binds a generic snapshot only after all authorized jobs verify and keeps pre
   expect(await execute()).toMatchObject({ status: 'snapshot_failed' })
   expect(await jobs.status(ticket.id)).toMatchObject({ analysis_snapshot: { version: first.snapshot.version } })
   await expect(execute(['data-refresh-daily'], 'stale-version')).rejects.toThrow('当前绑定')
-  const next = await execute(['data-refresh-daily'], first.snapshot.version) as typeof first
+  // A confirmed failed write is replayed for the same Trigger. A different authorized Job can continue.
+  expect(await execute(['data-refresh-daily'], first.snapshot.version)).toMatchObject({ status: 'verification_failed' })
+  const next = await execute(['data-refresh-config-attribute'], first.snapshot.version) as typeof first
   expect(next.snapshot.version).not.toBe(first.snapshot.version)
   expect(next.snapshot.runs[0]).toEqual(first.snapshot.runs[0])
   expect(snapshot).toHaveBeenLastCalledWith(expect.any(String), next.snapshot.directory,
@@ -207,7 +227,8 @@ it('binds a generic snapshot only after all authorized jobs verify and keeps pre
 
 it('resolves a primary origin-only trigger but refuses context, secondary origins, and non-human origins', async () => {
   const { directory, triggers, settings, ticket, origin } = fixture()
-  const run = vi.fn().mockResolvedValue({ status: 'success' })
+  origin.text = '刷新配置数据'
+  const run = vi.fn(async (job: BusinessJobId, input: { runId: string }) => serviceReceipt(job, input.runId))
   const snapshot = vi.fn().mockResolvedValue({ config_attribute: { path: 'config' }, order_data: { path: 'orders' } })
   const jobs = new BusinessJobs({ stateDir: directory, readTrigger: id => triggers.get(id), settings: () => settings, run, snapshot })
   const originOnly = { ...ticket, inputs: [], origin: { triggerId: TRIGGER, triggerIds: [TRIGGER, FOLLOWUP] } }
@@ -223,7 +244,7 @@ it('resolves a primary origin-only trigger but refuses context, secondary origin
   await expect(execute({ ...originOnly, inputs: [{ ...context, context: true } as typeof context] })).rejects.toThrow('拒绝生产写入')
   triggers.set(TRIGGER, { ...origin, human: false })
   await expect(execute(originOnly, TRIGGER)).rejects.toThrow('拒绝生产写入')
-  expect(run).toHaveBeenCalledTimes(2)
+  expect(run).toHaveBeenCalledOnce()
   expect(await jobs.status(ticket.id)).toEqual(current)
 })
 
@@ -238,4 +259,52 @@ it('rejects an unrelated job and unauthorized generic refresh before starting a 
     jobs: ['data-refresh-lock-attribution'], datasets: ['lock_attribution'],
   }, TRIGGER, signal)).rejects.toThrow('白名单')
   expect(unauthorized.runner).not.toHaveBeenCalled()
+})
+
+it('refuses a daily or composite refresh on the authorization for order_data alone', async () => {
+  const { jobs, ticket, origin, runner } = fixture()
+  const signal = new AbortController().signal
+  origin.text = '更新订单数据，查询 LS8 锁单'
+  await expect(jobs.execute(ticket, 'data-refresh-daily', TRIGGER, signal)).rejects.toThrow('未明确授权')
+  await expect(jobs.refreshSnapshot(ticket, { jobs: ['data-refresh-config-attribute', 'data-refresh-order-data'],
+    datasets: ['config_attribute', 'order_data'] }, TRIGGER, signal)).rejects.toThrow('未明确授权')
+  origin.text = '更新订单与下发线索，只刷新订单表'
+  await expect(jobs.execute(ticket, 'data-refresh-daily', TRIGGER, signal)).rejects.toThrow('未明确授权')
+  origin.text = '更新订单与下发线索，不更新线索'
+  await expect(jobs.execute(ticket, 'data-refresh-daily', TRIGGER, signal)).rejects.toThrow('未明确授权')
+  expect(runner).not.toHaveBeenCalled()
+  origin.text = '更新订单数据，只刷新订单表，完成后告诉我数据截止到什么时候。'
+  await expect(jobs.execute(ticket, 'data-refresh-order-data', TRIGGER, signal)).resolves.toMatchObject({ status: 'success' })
+  expect(runner).toHaveBeenCalledOnce()
+})
+
+it('recovers the same Trigger and run ID across a host restart without relaunching', async () => {
+  const { directory, settings, origin } = fixture()
+  const launch = vi.fn(async () => ({ status: 'running' }))
+  const observe = vi.fn(async (job: BusinessJobId, _root: string, id: string) => serviceReceipt(job, id))
+  const options = { stateDir: directory, root: () => directory, settings: () => settings, run: launch, observe }
+  const trigger = { ...origin, addressed: 'mention' as const, text: '更新订单数据' }
+  const signal = new AbortController().signal
+  const first = await new BusinessJobs(options).executeTrigger(trigger, 'data-refresh-order-data', signal)
+  expect(first.status).toBe('running')
+  const recovered = await new BusinessJobs(options).executeTrigger(trigger, 'data-refresh-order-data', signal)
+  expect(observe).toHaveBeenCalledExactlyOnceWith('data-refresh-order-data', directory, first.runId, signal)
+  expect(recovered).toMatchObject({ runId: first.runId, status: 'all_succeeded', message: expect.stringContaining('lock_time') })
+  expect(await new BusinessJobs(options).executeTrigger(trigger, 'data-refresh-order-data', signal)).toEqual(recovered)
+  expect(launch).toHaveBeenCalledOnce()
+})
+
+it('reports partial writes and rejects an unscoped or outer CLI-only success', async () => {
+  const { acceptRefreshReceipt, refreshMessage } = await import('../src/app/refresh-receipt.ts')
+  const spec = BUSINESS_JOBS['data-refresh-daily']
+  const runId = 'test-run'
+  const partial = { ...serviceReceipt('data-refresh-daily', runId), status: 'failed',
+    outcome: 'partial_write', changed_datasets: ['order_data'] }
+  expect(acceptRefreshReceipt(partial, spec, runId)).toEqual(partial)
+  expect(refreshMessage(spec, partial)).toContain('部分写入，整体未通过')
+  expect(refreshMessage(spec, partial)).toContain('order_data · 执行 完成 · 发布 已发布 · 校验 通过')
+  expect(acceptRefreshReceipt({ status: 'ok', summary_json: partial }, spec, runId).status).toBe('contract_invalid')
+  const order = serviceReceipt('data-refresh-order-data', runId)
+  expect(acceptRefreshReceipt({ ...order, changed_datasets: ['order_data', 'assign_data'] },
+    BUSINESS_JOBS['data-refresh-order-data'], runId).status).toBe('contract_invalid')
 })

@@ -1,4 +1,8 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ServiceQueries } from '../src/app/service-queries.ts'
 import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
 import { cpcaNaturalParams } from '../src/app/cpca-intent.ts'
 import { BusinessJobs } from '../src/app/business-jobs.ts'
@@ -143,5 +147,57 @@ describe('unified decision paths', () => {
     expect(cpcaNaturalParams('请解释如何更新 CPCA 数据。')).toEqual({})
     expect(cpcaNaturalParams('更新 CPCA 数据并发布海报。')).toEqual({})
     expect(cpcaNaturalParams(original.replace(article, 'https://not-wechat.example/test'))).toEqual({})
+  })
+})
+
+describe('Fast Path service queries', () => {
+  it.each([
+    { job: 'order-config-mix', request: '查询LS8增程近 30 日用户车锁单订单里面五六座比例', fallback: undefined,
+      params: { generation: 'LS8', dimension: 'seat_count', metric: 'locked_orders', time_window: 'last_30_days', order_type: '用户车', power_type: '增程' } },
+    { job: 'launch-lock-summary', request: '查询 LS9 截至2026-01-31 上市以来的累计锁单及历史时点留存锁单。',
+      fallback: 'http', params: { generation: 'LS9', as_of: '2026-01-31', retention_basis: 'refund_approval_as_of' } },
+  ] as const)('routes $job and delivers the original reply once', async ({ job, request, fallback, params }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'query-definition-'))
+    mkdirSync(join(directory, 'shared/schema'), { recursive: true })
+    writeFileSync(join(directory, 'shared/schema/business_definition.json'), JSON.stringify({
+      series_group_logic: { LS8: {}, LS9: {} }, model_series_mapping: { LS8: ['LS8'], LS9: ['LS9'] },
+    }))
+    vi.stubEnv('DSH_SUPERAGENT_BUSINESS_ROOT', directory)
+    const { host } = await fixture(job, fallback)
+    const message = '数据截止 2026-01-31\n' + '配置、分母、缺失、冲突、覆盖率。\n'.repeat(30)
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'query-run', status: 'success', message })
+    try {
+      const trigger = feishu('expansion-query', request, { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(query).toHaveBeenCalledExactlyOnceWith({ job, params }, trigger.id, expect.any(AbortSignal))
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job, deliveredAt: expect.any(String) })
+      expect(host.runtime.store.receipts.get(key(job, trigger.id))).toMatchObject({ status: 'sent', text: expect.stringContaining(message) })
+      expect(host.stream).toHaveBeenCalledTimes(fallback ? 1 : 0)
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+    } finally { await host.stop(); rmSync(directory, { recursive: true, force: true }) }
+  })
+
+  it('validates explicit query JSON locally and sends unsupported natural language to Native', async () => {
+    const { host, fetch } = await fixture('order-config-mix')
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'query-run', status: 'error', message: '未识别到该代际' })
+    try {
+      const valid = feishu('expansion-valid', '/job launch-lock-summary {"generation":"Unknown"}')
+      const duplicate = feishu('expansion-invalid', '/job order-config-mix {"generation":"LS9","generation":"LS8","dimension":"seat_count"}')
+      const outOfScope = feishu('expansion-out', '查询 LS8 近 30 日座位 Mix，按城市拆分并说明原因。')
+      for (const trigger of [valid, duplicate]) host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(fetch).not.toHaveBeenCalled()
+      expect(query).toHaveBeenCalledExactlyOnceWith({ job: 'launch-lock-summary', params: { generation: 'Unknown' } },
+        valid.id, expect.any(AbortSignal))
+      expect(host.runtime.store.get(KV.taskPlans.route(duplicate.id))).toMatchObject({ outcome: 'clarification', attempts: [] })
+      host.runtime.receive(outOfScope)
+      await host.runtime.idle()
+      expect(host.runtime.store.get(KV.taskPlans.route(outOfScope.id))).toMatchObject({ path: 'native' })
+      expect(query).toHaveBeenCalledOnce()
+    } finally { await host.stop() }
   })
 })
