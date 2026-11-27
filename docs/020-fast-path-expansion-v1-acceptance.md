@@ -1,6 +1,6 @@
 # Fast Path Expansion V1 验收报告
 
-验收日期为 2026-11-28，北京时间。两个只读 Job 已通过真实飞书验收。五项刷新获本次业务授权后逐项在生产执行，订单单表、daily 与配置通过，锁单归因与 TP&MIX-ways 保留上游失败记录。范围沿用 v0.2.0 的 Decision、持久化 Effect 和 Outbox。业务实现由 Service 的已有固定入口提供。历史基线来自 [019 Fast Path 业务审计](019-fast-path-business-job-audit.md)。
+验收日期为 2026-11-28，北京时间。两个只读 Job 已通过真实飞书验收。五项刷新获本次业务授权后逐项在生产执行。订单单表、daily、配置及 TP&MIX-ways 通过。锁单归因保留上游失败记录。范围沿用 v0.2.0 的 Decision、持久化 Effect 和 Outbox。业务实现由 Service 的已有固定入口提供。历史基线来自 [019 Fast Path 业务审计](019-fast-path-business-job-audit.md)。
 
 ## 注册清单与契约
 
@@ -44,7 +44,7 @@ Service 交付提交为 `f0b58d3079a5de41edcb252d39e014378ad4f653`，本机验�
 | `data-refresh-daily` | 生产通过，`all_succeeded` | 订单表和下发线索表均发布并通过校验，下发线索业务日推进至 2026-11-28 |
 | `data-refresh-lock-attribution` | 生产上游失败，`failed` | Tableau 视图查询 HTTP 400（400117）。正式表保持原样，业务截止 2026-11-22 |
 | `data-refresh-config-attribute` | 生产通过，`success` | V1 单表刷新，文件更新时间 2026-11-28 06:32:46，配置表无独立业务截止 |
-| `update-tp-and-mix-ways-dataset` | 生产上游失败，`failed` | Tableau 主机名解析失败。六张正式表保持原样，最新月均为 2026-10 |
+| `update-tp-and-mix-ways-dataset` | mobile 生产复验通过，`no_new_data` | 六个视图全部导出，跨层事务发布完成。六张表最新月均为 2026-10，办公地址首轮 DNS 失败留档 |
 
 真实飞书首轮两条查询各完成一次。在回执交付阶段，通用的 100 词限制拦截了结构化结果。修复仅针对 Business Job 的固定回执，保留通用消息长度检查。LaunchAgent 重启后，原两个 Trigger 从持久化查询记录恢复，经原有 Outbox 发回同一父消息，每个原线程回读到一条匹配结果。未重发请求、重新准备快照或重新执行查询。
 
@@ -62,7 +62,15 @@ Service 交付提交为 `f0b58d3079a5de41edcb252d39e014378ad4f653`，本机验�
 | `data-refresh-config-attribute` | V1 / `success` | 24.790 / 27.391 秒 | 只发布配置表，1,968,173 行，文件更新时间为 2026-11-28 06:32:46 | `dsh-54ded44c…` |
 | `update-tp-and-mix-ways-dataset` | V1 / `failed` | 4.300 / 7.755 秒 | Tableau 登录阶段主机名解析失败，六张发布表范围均未变化，最新月均为 2026-10 | `dsh-7734e49c…` |
 
-两项上游失败的 `changed_datasets` 均为空。Service 的 `data-status` 校验命令退出正常，飞书业务回执仍明确显示刷新失败。随后通过 Service 的同一注册地址进行只读探测，主机名仍无法解析，归因视图查询也无法在该连接上复核。本轮按原回执冻结基线。逐表证据、飞书回读和探测分别保存在本地验收目录的 `production-refresh-evidence.json`、`production-refresh-feishu.json` 和 `tableau-read-only-check.log`。
+两项上游失败的 `changed_datasets` 均为空。Service 的 `data-status` 校验命令退出正常，飞书业务回执仍明确显示刷新失败。随后通过 Service 的原办公地址进行只读探测，主机名仍无法解析，归因视图查询也无法在该连接上复核。首轮按原回执冻结基线。逐表证据、飞书回读和探测分别保存在本地验收目录的 `production-refresh-evidence.json`、`production-refresh-feishu.json` 和 `tableau-read-only-check.log`。
+
+## TP&MIX-ways 移动地址复验
+
+首轮 DNS 故障后，确认 Service 的 Tableau mobile 地址能解析并完成 REST 登录，同时能读取已登记的上险视图。DSH 仅为 `update-tp-and-mix-ways-dataset` 的 Service 子进程设置 `TABLEAU_SERVER_URL`。地址采用 DSH 宿主的 `TABLEAU_SERVER_URL_MOBILE` 或 Service 的默认 mobile 地址。固定 Job 入口、运行编号、Service V1 和六表发布范围沿用首轮契约。复验使用新飞书原请求。旧故障回执仍可审计。
+
+11 月 28 日 06:43 的生产复验 run ID 为 `dsh-332e21931414ef54513d086f8e7ffceddbd99de7`。Service 导出六个视图，完成 raw、Parquet、registry 和 quality 的同一发布事务，并返回 `no_new_data`。六张表均已更新文件，最新月和行数与刷新前相同，最新月份均为 2026-10。Service 耗时 149.050 秒，飞书服务端端到端 151.561 秒。原线程回读为一条同 run ID 的回执，通用 Worker、决策模型和执行模型均为 0。回执与逐表证据保存在本机 `tp-mobile-feishu.json` 和 `tp-mobile-evidence.json`。
+
+移动地址补丁通过类型检查、构建和全量 1,295 项测试。已加载构建的 `lib/index.js` SHA-256 为 `0706cd5d699738df731dcd72e033a271e4eca542c5e015c4c2a8f554a972bab2`。
 
 ## 性能对照
 
@@ -105,7 +113,7 @@ Native `order_config_ratio` 保留工具名、基本参数、Markdown 和旧分�
 
 ## 类型检查、构建与全量回归
 
-最终构建的 `lib/index.js` SHA-256 为 `b913a765529e815a248e5ed7281df7d924682a44ae82a7c3490a000241e46047`。本机 LaunchAgent 已加载，runtime、Business Job、Outbox reply 和飞书实时 Source 均为 ready。最终构建保留只读路径，仅进一步收紧了刷新请求中相互冲突的范围表述。
+首轮验收构建的 `lib/index.js` SHA-256 为 `b913a765529e815a248e5ed7281df7d924682a44ae82a7c3490a000241e46047`。本机 LaunchAgent 已加载，runtime、Business Job、Outbox reply 和飞书实时 Source 均为 ready。首轮构建保留只读路径，并收紧了刷新请求中相互冲突的范围表述。
 
 - DSH TypeScript 类型检查和 ESM/CJS 构建通过。
 - DSH Vitest 全量 66 个文件、1,294 项通过。部署脚本的测试使用临时回环 HTTP 服务。

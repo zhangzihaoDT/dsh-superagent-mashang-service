@@ -147,24 +147,34 @@ it('recovers a settled service record after a host restart', async () => {
   expect(recovered.last.summary).toBe('完成')
 })
 
-it('launches the service job detached and reads its run_id record', async () => {
+it.each([
+  ['data-refresh-daily', 'https://office.example'],
+  ['update-tp-and-mix-ways-dataset', 'https://mobile.example'],
+] as const)('launches %s detached with its Tableau address and reads its run_id record', async (job, address) => {
   const { launchServiceJob } = await import('../src/app/business-jobs.ts')
   const root = mkdtempSync(join(tmpdir(), 'business-launch-'))
+  vi.stubEnv('TABLEAU_SERVER_URL', 'https://office.example')
+  vi.stubEnv('TABLEAU_SERVER_URL_MOBILE', 'https://mobile.example')
   try {
     mkdirSync(join(root, '.venv/bin'), { recursive: true })
     const python = join(root, '.venv/bin/python')
     writeFileSync(python, `#!/bin/sh
 mkdir -p "$PWD/logs/production-jobs/records"
+printf '%s' "$TABLEAU_SERVER_URL" > "$PWD/tableau-url"
 printf '%s\n' '{"status":"success","summary":"fixture","run_id":"'"$MASHANG_JOB_RUN_ID"'"}' > "$PWD/logs/production-jobs/records/$MASHANG_JOB_RUN_ID.json"
 exit 0
 `, { mode: 0o755 })
-    const result = await launchServiceJob('data-refresh-daily', {
+    const result = await launchServiceJob(job, {
       root, runId: 'run-fixture', requestedBy: 'test', signal: new AbortController().signal,
     }, join(root, 'state'))
     expect(result.status).toBe('success')
     expect(result.run_id).toBe('run-fixture')
     expect(result.record_path).toBe(join(root, 'logs/production-jobs/records/run-fixture.json'))
-  } finally { rmSync(root, { recursive: true, force: true }) }
+    expect(readFileSync(join(root, 'tableau-url'), 'utf8')).toBe(address)
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('registers business_job for a worker, not for the main Session, and refuses a foreign trigger without running', async () => {
