@@ -66,11 +66,17 @@ Service 交付提交为 `f0b58d3079a5de41edcb252d39e014378ad4f653`，本机验�
 
 ## TP&MIX-ways 移动地址复验
 
-首轮 DNS 故障后，确认 Service 的 Tableau mobile 地址能解析并完成 REST 登录，同时能读取已登记的上险视图。DSH 仅为 `update-tp-and-mix-ways-dataset` 的 Service 子进程设置 `TABLEAU_SERVER_URL`。地址采用 DSH 宿主的 `TABLEAU_SERVER_URL_MOBILE` 或 Service 的默认 mobile 地址。固定 Job 入口、运行编号、Service V1 和六表发布范围沿用首轮契约。复验使用新飞书原请求。旧故障回执仍可审计。
+首轮 DNS 故障后，确认 Service 的 Tableau mobile 地址能解析并完成 REST 登录，同时能读取已登记的上险视图。以下历史复验当时由 DSH 为该项指定 mobile 地址，固定 Job 入口、运行编号、Service V1 和六表发布范围沿用首轮契约。
 
 11 月 28 日 06:43 的生产复验 run ID 为 `dsh-332e21931414ef54513d086f8e7ffceddbd99de7`。Service 导出六个视图，完成 raw、Parquet、registry 和 quality 的同一发布事务，并返回 `no_new_data`。六张表均已更新文件，最新月和行数与刷新前相同，最新月份均为 2026-10。Service 耗时 149.050 秒，飞书服务端端到端 151.561 秒。原线程回读为一条同 run ID 的回执，通用 Worker、决策模型和执行模型均为 0。回执与逐表证据保存在本机 `tp-mobile-feishu.json` 和 `tp-mobile-evidence.json`。
 
-移动地址补丁通过类型检查、构建和全量 1,295 项测试。已加载构建的 `lib/index.js` SHA-256 为 `0706cd5d699738df731dcd72e033a271e4eca542c5e015c4c2a8f554a972bab2`。
+## Tableau 共用回退
+
+各受管 Tableau 刷新由 Service 的 `tableau_export.select_tableau_mobile` 选择连接。办公地址优先，其 DNS 或 TCP 连接失败时切换至 mobile。两类入口均读取 Service 已有的地址配置，且显式 `--mobile` 可直接选用移动路径。TP&MIX-ways 的六个视图共用一次连接选择，DSH 按注册入口传递运行编号和调用人。
+
+此 DSH 修复依赖 mashang-service 提交 `310b49f4028b3969994a452f50078d969f4685a9` 或包含该提交的版本。Service 的 Job ID、CLI 和 V1 回执契约沿用原版本。
+
+隔离验证覆盖办公可达、办公不可达回退、显式 mobile，以及各 Service 刷新范围的参数传递。DSH 类型检查、构建和全量 1,295 项测试通过。本机已加载去掉宿主覆盖的构建，Business Job 和飞书实时 Source 均为 ready。生产写入证据沿用前述 mobile 复验。
 
 ## 性能对照
 

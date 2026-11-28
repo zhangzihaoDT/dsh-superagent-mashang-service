@@ -34,7 +34,6 @@ interface BusinessJobSpec {
 }
 
 /** The only production jobs the agent may start. The service repository declares the matching `jobs` entry. */
-const TP_MIX_MOBILE_TABLEAU_URL = 'https://mobile-tableau-hs.immotors.com'
 const TP_MIX_DATASET_IDS = ['tp_mix_brand_monthly', 'tp_mix_geo_monthly', 'tp_mix_market_energy_monthly',
   'tp_mix_model_monthly', 'tp_mix_price_segment_monthly', 'tp_mix_product_segment_monthly'] as const
 export const BUSINESS_DATASET_IDS = ['order_data', 'assign_data', 'config_attribute', 'lock_attribution', ...TP_MIX_DATASET_IDS] as const
@@ -271,15 +270,7 @@ export async function launchServiceJob(job: BusinessJobId, input: { root: string
       cwd: input.root,
       detached: true,
       stdio: ['ignore', handle.fd, handle.fd],
-      env: {
-        ...process.env,
-        MASHANG_JOB_RUN_ID: input.runId,
-        MASHANG_JOB_REQUESTED_BY: input.requestedBy,
-        // The fixed Service target reads TABLEAU_SERVER_URL. Use the mobile address for this job only.
-        ...(job === 'update-tp-and-mix-ways-dataset' && {
-          TABLEAU_SERVER_URL: process.env.TABLEAU_SERVER_URL_MOBILE?.trim() || TP_MIX_MOBILE_TABLEAU_URL,
-        }),
-      },
+      env: { ...process.env, MASHANG_JOB_RUN_ID: input.runId, MASHANG_JOB_REQUESTED_BY: input.requestedBy },
     })
     let spawnError: Error | undefined
     child.on('error', error => { spawnError = error })
