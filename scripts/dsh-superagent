@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Manage a local dsh-superagent service (one DSH profile, default `superagent`) without affecting other tmux sessions.
 
-`status`, `start`, and `restart` exit 0 while the service runs normally; 1 when it is stopped, duplicated, unreachable, or
-reporting a runtime error, which `restart` may fix; 2 when it runs while a component such as a Source reports an error;
-and 3 when it runs and waits for setup. A restart fixes neither 2 nor 3: they need a person.
+`status`, `start`, and `restart` exit 0 when one service responds, or 1 when it is stopped, duplicated, or unreachable.
+Component health for the authenticated service is shown in the browser. Legacy health responses can also give
+exit 1 for a runtime error, 2 for a component error, or 3 when the service waits for setup.
 """
 
 import argparse
@@ -40,9 +40,7 @@ def configure_environment(profile):
 
 
 def startup_error(message, log):
-    detail = log.read_text(errors='replace')[-6000:] if log and log.exists() else ''
-    raise RuntimeError(message + '\nLog: ' + str(log or ARTIFACTS)
-                       + ('\n' + detail if detail else ''))
+    raise RuntimeError(message + '\nLog: ' + str(log or ARTIFACTS))
 
 
 def control(profile):
@@ -110,6 +108,11 @@ def state(url):
                 'errors': {name: str(entry.get('detail', '')) for name, entry in entries.items() if entry.get('state') == 'error'},
                 'paused': value.get('paused', False),
                 'setup': setup.get('problem'), 'feishu': setup.get('feishuProblem')}
+    except urllib.error.HTTPError as error:
+        with error:
+            if error.code == 401 and error.read(128) == b'{"error":"Authentication required"}':
+                return {'authentication_required': True, 'health': None, 'errors': {}, 'setup': None, 'feishu': None}
+        return None
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -118,9 +121,10 @@ PART_ERROR = 2
 SETUP_WAITS = 3
 
 
-def runtime_up(current):
-    """Return whether the runtime is ready or paused awaiting operator action; a component still starting (such as history recovery) does not hold this up."""
-    return current is not None and current['health'].get('runtime') in ('ready', 'paused')
+def endpoint_available(current):
+    """Recognize the protected endpoint or the legacy runtime readiness response."""
+    return current is not None and (current.get('authentication_required', False)
+                                    or current['health'].get('runtime') in ('ready', 'paused'))
 
 
 def part_errors(current):
@@ -130,7 +134,7 @@ def part_errors(current):
 
 def outcome(pids, current):
     """Compute the CLI exit code from running PIDs and management API state."""
-    if len(pids) != 1 or not runtime_up(current):
+    if len(pids) != 1 or not endpoint_available(current):
         return 1
     if current['setup']:
         return SETUP_WAITS
@@ -143,7 +147,8 @@ def status(args):
     current = state(args.url) if pids else None
     print(json.dumps({'pids': pids, 'cwd': str(ROOT), 'url': args.url,
                       'manager': 'launchd' if (control(args.profile) / 'launchd-installed').exists() else 'tmux',
-                      'manually_stopped': stopped(args.profile), 'paused': current and current.get('paused', False), 'health': current and current['health'],
+                      'manually_stopped': stopped(args.profile), 'authentication_required': bool(current and current.get('authentication_required')),
+                      'paused': current and current.get('paused'), 'health': current and current['health'],
                       'errors': current and current['errors'], 'setup': current and current['setup'],
                       'feishu': current and current['feishu']}, ensure_ascii=False, indent=2))
     return outcome(pids, current)
@@ -197,7 +202,7 @@ def start(args):
             raise RuntimeError('An existing orchestrator answers at this URL; refusing duplicate startup.')
         stamp = time.strftime('%Y%m%d-%H%M%S')
         log = ARTIFACTS / f'dsh-superagent-{args.profile}-{stamp}-{os.getpid()}.log'
-        log.touch()
+        log.touch(mode=0o600, exist_ok=False)
         prune_logs(args.profile)
         # `exec` replaces the shell so the pane PID printed by tmux is the DSH service process itself.
         environment = ['PATH=' + os.environ['PATH']]
@@ -222,7 +227,7 @@ def start(args):
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline:
         current = state(args.url)
-        if processes(args.profile) and runtime_up(current):
+        if processes(args.profile) and endpoint_available(current):
             code = status(args)
             if current['setup']:
                 print('dsh-superagent is waiting for setup: ' + str(current['setup'].get('detail', '')))
@@ -235,7 +240,7 @@ def start(args):
             return code
         time.sleep(1)
     status(args)
-    startup_error('Startup health check timed out. Any running process was left intact.', log)
+    startup_error('Startup management endpoint check timed out. Any running process was left intact.', log)
 
 
 def main():

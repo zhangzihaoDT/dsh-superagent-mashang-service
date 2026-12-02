@@ -1,6 +1,6 @@
 /** Tests for scripts/dsh-superagent using a temporary checkout path with spaces and stubbed ps, tmux, and dsh binaries. */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync }
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync }
   from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -55,10 +55,10 @@ function run(...args: string[]): Promise<{ code: number; stdout: string; stderr:
 }
 const READY = { health: { runtime: { state: 'ready', detail: '' } }, setup: { problem: null, feishuProblem: null } }
 /** Start a mock HTTP server that returns 503 until tmux launches the service (unless always is true). */
-async function answering(state: unknown = READY, always = false): Promise<string> {
+async function answering(state: unknown = READY, always = false, status = 200): Promise<string> {
   server = createServer((_request, response) => {
     if (!always && !existsSync(join(root, 'launched'))) { response.writeHead(503).end(); return }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state))
+    response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(state))
   })
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`
@@ -98,6 +98,8 @@ it('records the service PID at start, and still refuses a second instance the sc
   expect(tmux).toEqual(expect.arrayContaining(['-P', '-F', '#{pane_pid}', '-c', checkout]))
   const log = new RegExp(`>> '${checkout}/\\.artifacts/dsh-superagent-superagent-\\d{8}-\\d{6}-\\d+\\.log' 2>&1$`)
   expect(tmux.find(word => word.startsWith('umask 077; exec '))).toMatch(log)
+  const [logName] = readdirSync(join(root, '.artifacts')).filter(name => name.endsWith('.log'))
+  expect(statSync(join(root, '.artifacts', logName!)).mode & 0o777).toBe(0o600)
   const second = sleeper()
   started(service(pid), `${second} node node /opt/dsh --profile superagent`)
   const again = await run('start', '--url', url, '--timeout', '10')
@@ -142,6 +144,17 @@ it('reports a service whose Feishu bot setup could not check as running, and rea
   server!.close()
   expect(await run('status', '--url', await answering({ health: { runtime: { state: 'error' } } }, true))).toMatchObject({ code: 1 })
 })
+it('reports protected endpoint reachability without claiming runtime health', async () => {
+  const pid = sleeper()
+  const url = await answering({ error: 'Authentication required' }, false, 401)
+  writeFileSync(join(root, 'pane'), `${pid}\n`)
+  started(service(pid))
+  const start = await run('start', '--url', url, '--timeout', '10')
+  expect(start.code).toBe(0)
+  expect(JSON.parse((await run('status', '--url', url)).stdout)).toMatchObject({
+    pids: [pid], authentication_required: true, health: null, setup: null,
+  })
+}, 20_000)
 it('exits 2 while a part such as a Source reports an error, which a restart does not fix, and prints what it reports', async () => {
   processes(service(sleeper()))
   const github = { health: { runtime: { state: 'ready', detail: '' }, github: { state: 'error', detail: 'bad token' } }, setup: {} }
@@ -216,7 +229,7 @@ it('exits 1 when the started service does not answer in time, and leaves its pro
   writeFileSync(join(root, 'pane'), `${pid}\n`)
   started(service(pid))
   expect(await run('start', '--url', 'http://127.0.0.1:9', '--timeout', '2'))
-    .toMatchObject({ code: 1, stderr: expect.stringContaining('Startup health check timed out') })
+    .toMatchObject({ code: 1, stderr: expect.stringContaining('Startup management endpoint check timed out') })
   expect(() => process.kill(pid, 0)).not.toThrow()
 }, 20_000)
 it('does not signal a process that took the recorded service PID, and keeps a stop that timed out', async () => {

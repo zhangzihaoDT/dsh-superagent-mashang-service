@@ -1,33 +1,108 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { registerHttp } from '../src/app/http.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
+import type { Api } from '../src/app/api.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
 /** Mount management HTTP routes on a fake web server and return a request helper that includes default panel headers. */
-function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.0.1') {
+function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.0.1',
+  requestRejection: ((req: { headers: Headers }) => 401 | 403 | undefined) | null = () => undefined,
+  onBody = () => {}) {
   let handler: Handler = async () => {}
-  const ctx = { webServer: { host, port: 3082, register: (route: { handler: Handler }) => { handler = route.handler; return () => {} } } }
-  registerHttp(ctx as never, { ready: Promise.resolve(), ...runtime } as unknown as HttpHost)
+  const ctx = { get: () => requestRejection && { requestRejection }, webServer: { host, port: 3082, register: (route: { handler: Handler }) => { handler = route.handler; return () => {} } } }
+  registerHttp(ctx as never, runtime as unknown as HttpHost)
   return async (method: string, path: string, body?: unknown, headers: Headers = {}) => {
     let status = 0, text = ''
     const chunks = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
     const sent = Object.fromEntries(Object.entries({ host: '127.0.0.1:3082', 'x-orchestrator-request': '1', ...headers }).filter(([,
       value]) => value !== undefined))
-    const req = { method, url: `/orchestrator/api/${path}`, headers: sent, async *[Symbol.asyncIterator]() { yield* chunks } }
+    const req = { method, url: `/orchestrator/api/${path}`, headers: sent, async *[Symbol.asyncIterator]() { onBody(); yield* chunks } }
     await handler(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
 }
 
+const operations = {
+  'GET state': 'state',
+  'GET overview': 'overview',
+  'GET search': 'search?q=synthetic',
+  'GET sources': 'sources',
+  'GET settings': 'settings',
+  'POST sources/:id/labels': 'sources/synthetic/labels',
+  'GET threads': 'threads',
+  'GET threads/:key': 'threads/synthetic%3A1%2F2',
+  'POST threads/:key/unsubscribe': 'threads/synthetic%3A1%2F2/unsubscribe',
+  'POST triggers/:id/requeue': 'triggers/synthetic/requeue',
+  'GET decisions': 'decisions',
+  'POST decisions/:id/dismiss': 'decisions/synthetic/dismiss',
+  'GET tickets': 'tickets',
+  'GET tickets/:id': 'tickets/synthetic',
+  'POST tickets/:id/retry': 'tickets/synthetic/retry',
+  'POST tickets/:id/stop': 'tickets/synthetic/stop',
+  'POST executor/pause': 'executor/pause',
+  'PUT settings/:block': 'settings/executor',
+  'GET policy/history': 'policy/history',
+  'POST policy-sync/:id': 'policy-sync/synthetic',
+  'POST setup/check': 'setup/check',
+  'GET models': 'models',
+  'GET prompts': 'prompts',
+  'PUT prompts': 'prompts',
+  'POST prompts/preview': 'prompts/preview',
+} satisfies Record<keyof Api, string>
+
+const panelAuth = ({ headers }: { headers: Headers }) => headers.cookie === 'fixture=valid' ? undefined : 401
+
+it.each(Object.entries(operations))('%s authenticates before readiness, body reads and handler entry', async (operation, path) => {
+  const method = operation.split(' ')[0]!
+  const enter = vi.fn(() => { throw new Error('Synthetic handler boundary') })
+  const ready = vi.fn(() => Promise.resolve())
+  const bodyRead = vi.fn()
+  const auth = vi.fn(panelAuth)
+  // Fail on any runtime dependency the handler touches. No real runner, approval service or filesystem is connected.
+  const store = new Proxy({}, { get: enter })
+  const runtime = new Proxy({}, { get(_target, key) {
+    if (key === 'store') return store
+    if (key === 'ready') return ready()
+    return enter()
+  } })
+  const call = serve(runtime, '127.0.0.1', auth, bodyRead)
+  const payload = { paused: true, revision: 0, value: {}, config: {}, baseRevision: 0 }
+  for (const cookie of [undefined, 'fixture=invalid']) {
+    expect(await call(method, path, payload, { cookie })).toEqual({ status: 401, body: { error: 'Authentication required' } })
+  }
+  expect(auth).toHaveBeenCalledTimes(2)
+  expect(ready).not.toHaveBeenCalled()
+  expect(bodyRead).not.toHaveBeenCalled()
+  expect(enter).not.toHaveBeenCalled()
+  expect(await call(method, path, payload, { cookie: 'fixture=valid' }))
+    .toEqual({ status: 500, body: { error: 'Synthetic handler boundary' } })
+  expect(ready).toHaveBeenCalledOnce()
+  expect(enter).toHaveBeenCalledOnce()
+})
+
+it('fails closed when host authentication is unavailable or forbids the request', async () => {
+  const runtime = { get ready() { throw new Error('Unexpected runtime access') } }
+  expect(await serve(runtime, '127.0.0.1', null)('GET', 'state')).toMatchObject({ status: 503 })
+  expect(await serve(runtime, '127.0.0.1', () => 403)('GET', 'state')).toMatchObject({ status: 403 })
+})
+
+it('authenticates before decoding malformed dynamic parameters', async () => {
+  const call = serve({ ready: Promise.resolve() }, '127.0.0.1', panelAuth)
+  const path = 'tickets/%ZZ'
+  expect(await call('GET', path)).toMatchObject({ status: 401 })
+  expect(await call('GET', path, undefined, { cookie: 'fixture=valid' })).toMatchObject({ status: 400 })
+})
+
 it('answers each kind of failure with its own status', async () => {
   const saves: unknown[] = []
   const call = serve({
+    ready: Promise.resolve(),
     store: { tickets: { get: () => undefined }, blockRevision: () => 0 },
     sources: { instances: () => [{ id: 'github' }] },
     settings: { save: async (...args: unknown[]) => {
@@ -55,6 +130,7 @@ it('answers each kind of failure with its own status', async () => {
 it('decodes path parameters and parses each route\'s query', async () => {
   const seen: unknown[] = []
   const call = serve({
+    ready: Promise.resolve(),
     store: { settings: () => SettingsSchema.parse({}),
       read: { decisions: (filter: unknown, offset: number, limit: number) => { seen.push({ filter, offset, limit }); return { items: [], more: false } } } },
     links: () => () => ({ url: '', label: { zh: '', en: '' } }),
@@ -68,7 +144,7 @@ it('decodes path parameters and parses each route\'s query', async () => {
 })
 
 it('answers only a same-origin request from the panel on the loopback address', async () => {
-  const call = serve({ sessions: { delivery: async () => 'injected' }, engine: { unsubscribe: () => true } })
+  const call = serve({ ready: Promise.resolve(), sessions: { delivery: async () => 'injected' }, engine: { unsubscribe: () => true } })
   const post = (headers: Headers) => call('POST', 'threads/github%3A1/unsubscribe', undefined, headers)
   for (const headers of [{ 'x-orchestrator-request': undefined }, { host: 'evil.example:3082' }, { host: '127.0.0.1:9999' },
     { origin: 'http://evil.example' }, { host: 'localhost:3082', origin: 'http://127.0.0.1:3082' }]) {
@@ -83,6 +159,7 @@ it('answers only a same-origin request from the panel on the loopback address', 
 it('answers a prompt save that lost a race with 409, and a settings body over 128 KiB with 400', async () => {
   const saves: unknown[] = []
   const call = serve({
+    ready: Promise.resolve(),
     machine: { promptMaxChars: { get: () => 100_000 } },
     store: { atomic: (work: () => unknown) => work(), blockRevision: () => 0 },
     prompts: { save: () => { throw new PromptConflict('Prompt version changed to 3; compare the latest version before saving') } },

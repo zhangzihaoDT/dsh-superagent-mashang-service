@@ -447,7 +447,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/business-jobs.spec.ts` | The controlled production job: explicit authorization, allowlisted direct execution, refusal of inferred/unauthorized/unknown jobs, status recovery and the detached launcher |
 | `tests/cpca-briefing.spec.ts` | Cross-project roots and environment, data attestation, deterministic Source routing, status mapping, review, deduplication and timeout handling |
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
-| `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
+| `tests/http.spec.ts` | Authentication coverage for all management routes, same-origin and loopback checks, errors, body limits, path parameters and queries |
+| `tests/dsh-host-auth.spec.ts` | Opt-in installed-host authentication probe with in-memory credentials, native HTTP and WebSocket transports, and no production state |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |
 | `tests/views.spec.ts` | What the management views derive from the Store, such as the Thread a dropped message belongs to |
 | `tests/timeline.spec.ts` | A Thread's pages and a Trigger's neighbours by time and then id, with every received Trigger's time in one form |

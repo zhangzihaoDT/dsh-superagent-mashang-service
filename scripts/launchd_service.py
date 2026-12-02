@@ -79,10 +79,10 @@ def start(host, args):
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline:
         current = host.state(args.url)
-        if host.runtime_up(current):
+        if host.endpoint_available(current):
             return host.status(args)
         time.sleep(1)
-    host.startup_error('LaunchAgent startup health check timed out. Diagnostics: scripts/dsh-superagent diagnose', logs / 'stderr.log')
+    host.startup_error('LaunchAgent management endpoint check timed out. Diagnostics: scripts/dsh-superagent diagnose', logs / 'stderr.log')
 
 def dispatch(host, args):
     plist, domain, logs = paths(host, args)

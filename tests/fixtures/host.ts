@@ -248,7 +248,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: { lun
     yield { type: 'finish', reason: { kind: 'stop' } }
   })
   const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value), stream }, sessionController: controller,
-    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
+    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer, connection: { requestRejection: () => undefined },
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)

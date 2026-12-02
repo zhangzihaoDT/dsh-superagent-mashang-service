@@ -104,24 +104,22 @@ scripts/dsh-superagent start
 scripts/dsh-superagent status
 ```
 
-`start` runs `dsh --profile superagent` in tmux session `dsh-superagent`, or `dsh-<profile>` for another profile. It waits up to one minute for the runtime to become ready or report a setup requirement. On a first run it prints the missing setup information. It refuses duplicate instances, including ones started outside this script.
+`start` runs `dsh --profile superagent` in tmux session `dsh-superagent`, or `dsh-<profile>` for another profile. It waits up to one minute for the management endpoint to respond. Sign in through the DSH browser flow to check readiness and first-run setup. It refuses duplicate instances, including ones started outside this script.
 
 `stop` and `restart` request graceful shutdown and wait up to five minutes for Executors. They never force-kill the process or touch other tmux sessions.
 
-`status` prints process ids, health and setup problems. For a different profile or port, use `--profile` and `--url`, or set `DSH_SUPERAGENT_PROFILE` and `DSH_SUPERAGENT_URL`.
+`status` prints process IDs and endpoint reachability. An authenticated endpoint returns `authentication_required: true` to the local CLI. View component health and setup issues after signing in to the browser console. For a different profile or port, use `--profile` and `--url`, or set `DSH_SUPERAGENT_PROFILE` and `DSH_SUPERAGENT_URL`.
 
 `status`, `start` and `restart` exit with one of four codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The service runs normally |
+| 0 | One service answers. With `authentication_required: true`, runtime and component health are unknown to the CLI. |
 | 1 | It does not run, runs twice, does not answer, or its runtime reports an error; a restart may fix it |
 | 2 | It runs, but a part other than the runtime, such as a Source or a Policy sync (`sync:<source id>`), reports an error; a restart does not fix it |
 | 3 | It runs and waits for setup; a restart does not fix it |
 
-A Source that is still starting counts as normal operation. So does a Feishu bot that setup could not check.
-
-`status` returns failed parts and their details under `errors`, and setup requirements under `setup`. `start` and `restart` print those problems as lines; they exit 1 if the service never comes up. Only an intentional `stop` pauses automatic recovery.
+Legacy deployments that expose management health to the CLI still report component errors and setup details. Only an intentional `stop` pauses automatic recovery.
 
 Each profile stores logs and control files under `.artifacts/`:
 
@@ -158,9 +156,9 @@ Setup must succeed before polling or work starts. Overview lists missing require
 
 ### Management API
 
-The panel uses a local HTTP API that agents can also call. `SETUP.md` uses it to save settings, and the service script reads `GET state`.
+The panel uses the local HTTP API with the DSH browser session. Sign in through the DSH browser flow before opening Superagent.
 
-Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`. The host must be `127.0.0.1:<port>` or `localhost:<port>`. Missing headers or an `Origin` from another site receive 403.
+The API also requires `x-orchestrator-request: 1` and a Host of `127.0.0.1:<port>` or `localhost:<port>`. An Origin, when supplied, must match the Host. Invalid panel request headers receive 403. Missing or invalid DSH authentication on an otherwise valid panel request receives 401.
 
 API saves have the panel's permissions. They can change execution environment and setup account fields, unlike saves made through the main Session's tools.
 
@@ -206,12 +204,7 @@ The blocks:
 
 Changing a repository or CLI runs the corresponding setup check first. A failed check returns 400 with details in `setup`. A successful account change, or any save while setup is pending, returns `restarting: true`. The API is temporarily unavailable while the application restarts.
 
-```sh
-api=http://127.0.0.1:3082/orchestrator/api
-rev=$(curl -s -H 'x-orchestrator-request: 1' $api/settings | jq '.sources[] | select(.id == "github") | .revision')
-curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json' $api/settings/source:github \
-  -d "{\"value\": {\"enabled\": true, \"config\": {\"repository\": \"acme/widgets\", \"cli\": \"$HOME/.local/bin/gh-agent\"}}, \"revision\": $rev}"
-```
+Use the Source settings panel in the authenticated browser to save source configuration.
 
 ## Setup checks
 
@@ -287,7 +280,7 @@ DSH_HOME and PATH into tmux, so no terminal exports are required. Other profiles
 retain their own environment selection.
 
 The macOS App is now a native Swift/AppKit menu-bar controller. Launching it only
-checks status; use its DSH menu to start, stop, restart, open the console, inspect
+checks endpoint reachability; use its DSH menu to start, stop, restart, open the console, inspect
 status details or open the log directory. Status refreshes every 15 seconds and
 shows Ready, Paused (executor paused), Stopped, or configuration/error guidance.
 Operations run off the UI thread. Quitting the controller leaves the service
@@ -328,8 +321,7 @@ The earlier hourly recovery schedule is unnecessary after launchd installation.
 
 Diagnostics: `launchctl print gui/$(id -u)/local.dsh.superagent`,
 `launchctl print-disabled gui/$(id -u)`, and the logs above. A ready process does
-not prove plugin health: `status` retains its component errors/setup checks and
-exit codes 0/1/2/3. Login behavior is configured by RunAtLoad; verifying an actual
+not demonstrate plugin health. Use the authenticated browser to check health and setup. See the CLI exit codes above. Login behavior is configured by RunAtLoad; verifying an actual
 logout/login must be done by the operator because it closes their desktop apps.
 
 ### Verify Skill Routing after a Web restart or DSH upgrade

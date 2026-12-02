@@ -14,6 +14,9 @@ struct ServiceView {
         }
         if pids.isEmpty { return ServiceView(title: "服务已停止", symbol: "stop.circle", stopped: true, console: false) }
         if pids.count > 1 { return ServiceView(title: "检测到重复进程 · 请查看详情", symbol: "exclamationmark.triangle") }
+        if code == 0, s["authentication_required"] as? Bool == true {
+            return ServiceView(title: "服务可访问 · 登录后查看健康状态", symbol: "lock")
+        }
         if code == 3 { return ServiceView(title: "等待配置 · 请查看详情", symbol: "exclamationmark.triangle") }
         let health = s["health"] as? [String: String] ?? [:]
         if code == 2 || health.values.contains("error") { return ServiceView(title: "服务异常 · 组件健康检查失败", symbol: "exclamationmark.triangle") }
@@ -178,6 +181,7 @@ if CommandLine.arguments.contains("--test-business") {
     check("{\"pids\":[1],\"paused\":true}", 0, "服务暂停")
     check("{\"pids\":[1],\"health\":{\"github\":\"starting\"}}", 0, "正在启动")
     check("{\"pids\":[1],\"health\":null}", 1, "无响应")
+    check("{\"pids\":[1],\"authentication_required\":true,\"health\":null}", 0, "登录后查看健康状态")
     check("network error", 1, "检查失败")
     check("{\"pids\":[1,2]}", 1, "重复进程")
     check("{\"pids\":[1]}", 3, "等待配置")
@@ -208,7 +212,7 @@ if CommandLine.arguments.contains("--test-business") {
     verifyImages(c.menu)
     c.busy = "start"; c.render()
     precondition(c.menu.items.first { $0.title == "启动服务" }?.isEnabled == false)
-    print("8 UI state cases and native menu structure/disabled-state checks passed")
+    print("9 UI state cases and native menu structure/disabled-state checks passed")
 } else {
     let app = NSApplication.shared
     let controller = Controller()
