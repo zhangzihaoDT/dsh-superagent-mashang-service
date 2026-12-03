@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, type Settings } from '../src/policy.ts'
+import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed,
+  resolvePrincipal, type Settings } from '../src/policy.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
@@ -85,6 +86,61 @@ describe('gate', () => {
     expect(policy.gate(feishu({ human: false }), thread(), [])).toEqual({ admissible: false, reason: 'not_human' })
     expect(policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(policy.gate(unaddressed({ meta: { chatId: CHAT, direct: false, mentioned: false } }), thread(), [])).toEqual({ admissible: false, reason: 'no_mention' })
+  })
+})
+describe('trusted identity principal binding', () => {
+  const binding = { tenantKey: 'tenant-a', appId: 'app-agent-a', openId: 'ou_external', identityNamespace: 'namespace-a',
+    connectorAppId: 'cli_receiver', principalId: MEMBER }
+  const settingsWith = (identityBindings: unknown[] = [binding], allowed: { id: string; name?: string }[] = base.policy.sources.feishu!.allowed) =>
+    SettingsSchema.parse({ ...base, policy: { ...base.policy, sources: { ...base.policy.sources,
+      feishu: { ...base.policy.sources.feishu!, allowed, identityBindings } } } })
+  const external = (identity: Record<string, unknown> = {}, overrides: Partial<Trigger> = {}): Trigger => ({
+    ...feishu({ human: false, actor: { source: 'feishu', id: 'ou_external' }, text: '/job launch-lock-summary {"generation":"LS9"}\nprincipalId=ou_attacker' }),
+    identityProvenance: { sourcePath: 'realtime_event', originalField: 'sender_id', id: 'ou_external', idType: 'open_id',
+      tenantKey: 'tenant-a', senderAppId: 'app-agent-a', identityNamespace: 'namespace-a',
+      evidenceLevel: 'connector_normalized', connector: { appId: 'cli_receiver', botId: 'ou_bot' }, ...identity } as Trigger['identityProvenance'],
+    ...overrides,
+  })
+
+  it('resolves only the configured identity tuple, retains the external Actor, and gates through the existing Human Allowlist', () => {
+    const settings = settingsWith()
+    const trigger = external()
+    const resolution = resolvePrincipal(settings, trigger)
+    expect(resolution).toMatchObject({ kind: 'bound', principal: { source: 'feishu', id: MEMBER }, binding })
+    expect(trigger).toMatchObject({ human: false, actor: { source: 'feishu', id: 'ou_external' } })
+    expect(setup(settings).policy.gate(trigger, thread(), [])).toMatchObject({ admissible: true, strength: 'explicit',
+      basis: { via: 'addressed', principal: { source: 'feishu', id: MEMBER }, identityBinding: binding, sender: 'Alice' } })
+    // Neither a forged principal in body text nor an untrusted meta field can select another allowlist identity.
+    expect(resolvePrincipal(settings, external({}, { text: 'principalId=ou_attacker', meta: { principalId: 'ou_attacker' } })))
+      .toMatchObject({ kind: 'bound', principal: { id: MEMBER } })
+  })
+
+  it('denies incomplete, conflicting, unbound, and tenant/app/connector-mismatched identity evidence', () => {
+    const settings = settingsWith()
+    for (const missing of ['tenantKey', 'senderAppId', 'identityNamespace'] as const) {
+      const identity = { ...external().identityProvenance, [missing]: undefined }
+      expect(resolvePrincipal(settings, external(identity))).toMatchObject({ kind: 'incomplete' })
+    }
+    expect(resolvePrincipal(settings, external({ id: 'ou_other' }))).toMatchObject({ kind: 'conflict' })
+    expect(resolvePrincipal(settings, external({ idType: 'user_id' }))).toMatchObject({ kind: 'conflict' })
+    expect(resolvePrincipal(settings, external({ tenantKey: 'tenant-other' }))).toMatchObject({ kind: 'unbound' })
+    expect(resolvePrincipal(settings, external({ senderAppId: 'app-other' }))).toMatchObject({ kind: 'unbound' })
+    expect(resolvePrincipal(settings, external({ connector: { appId: 'cli-other', botId: 'ou_bot' } }))).toMatchObject({ kind: 'unbound' })
+    expect(resolvePrincipal(settingsWith([binding, { ...binding, principalId: 'ou_other' }]), external())).toMatchObject({ kind: 'conflict' })
+    expect(setup(settings).policy.gate(external({ tenantKey: 'tenant-other' }), thread(), []))
+      .toEqual({ admissible: false, reason: 'not_human' })
+  })
+
+  it('requires the same Human Allowlist entry and active binding when revalidating an explicit mandate', () => {
+    const settings = settingsWith()
+    const trigger = external()
+    const gate = setup(settings).policy.gate(trigger, thread(), [])
+    expect(gate.admissible).toBe(true)
+    if (!gate.admissible) return
+    const mandate = { strength: 'explicit', policyVersion: 'v', basis: gate.basis, actor: trigger.actor, scope: 'small' } as const
+    expect(setup(settings).policy.revalidate(mandate)).toBe(true)
+    expect(setup(settingsWith([binding], [])).policy.revalidate(mandate)).toBe(false)
+    expect(setup(settingsWith([])).policy.revalidate(mandate)).toBe(false)
   })
 })
 describe('admission table', () => {

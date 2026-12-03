@@ -1,10 +1,10 @@
 import { key, type Engine, type OutboundMessage, type ResultTable, type Trigger } from '../core/index.ts'
 import { FeishuReplyTooLarge } from '../sources/feishu-reply.ts'
 import { KV } from '../kv.ts'
-import { allowedSender } from '../policy.ts'
+import { allowedSender, principalForTrigger, resolvePrincipal } from '../policy.ts'
 import { BUSINESS_JOBS, businessRoot, refreshIntent, type BusinessJobs, type BusinessJobId } from './business-jobs.ts'
 import type { CpcaBriefing } from './cpca-briefing.ts'
-import { cpcaIntent, cpcaNaturalParams, standaloneText } from './cpca-intent.ts'
+import { cpcaIntent, cpcaNaturalParams, requestText, standaloneText } from './cpca-intent.ts'
 import { parseExplicitJob, type ExplicitJobRequest } from './explicit-job.ts'
 import { Later, type EffectPayloads, type Effects } from './effects.ts'
 import { CPCA_INGEST, CPCA_JOB, CPCA_JOB_SPEC, CPCA_REFRESH } from './managed-projects.ts'
@@ -16,6 +16,14 @@ import { routeFooter } from './task-planning.ts'
 import type { RegisteredJob, TaskDecisionRecord } from './task-plans.ts'
 
 const isQuery = (job: string): job is ServiceQueryId => SERVICE_QUERY_IDS.some(id => id === job)
+const explicitAttempt = (text: string): boolean =>
+  /^(?:\/job|run)(?:\s|$)/i.test(text.normalize('NFKC')) || /乘联(?:会|分会)|乘用车市场零售|乘用车零售|\bCPCA\b/i.test(text)
+function standaloneRequest(trigger: Trigger): string | undefined {
+  if (trigger.human) return standaloneText(trigger)
+  if (!trigger.addressed || trigger.meta.forwarded || trigger.meta.attachment) return
+  const text = requestText(trigger).trim()
+  return text && !/^[>＞]/.test(text) ? text : undefined
+}
 
 export type ExplicitJobOutcome =
   | { status: 'execute'; request: ExplicitJobRequest }
@@ -98,11 +106,15 @@ export class BusinessJobRoute {
   }
 
   explicit(trigger: Trigger): ExplicitJobOutcome | undefined {
-    if (!trigger.human || !trigger.addressed) return
-    const text = standaloneText(trigger)
+    const text = standaloneRequest(trigger)
     if (!text) return
-    const record: TaskDecisionRecord = { startedAt: new Date().toISOString(), decisionId: '', attempts: [] }
-    const cpca = cpcaIntent(trigger)
+    const resolution = resolvePrincipal(this.host.store.settings(), trigger)
+    if (!trigger.human && resolution.kind !== 'bound' && !explicitAttempt(text)) return
+    const record: TaskDecisionRecord = { startedAt: new Date().toISOString(), decisionId: '', attempts: [],
+      identityAuthorization: { actor: trigger.actor,
+        ...resolution.kind === 'human' || resolution.kind === 'bound' ? { principal: resolution.principal } : {},
+        resolution: resolution.kind, ...resolution.kind === 'bound' ? { binding: resolution.binding } : {} } }
+    const cpca = cpcaIntent(trigger, !trigger.human && resolution.kind === 'bound')
     if (cpca) {
       const request: ExplicitJobRequest = { jobId: CPCA_JOB, params: cpca.params ?? {} }
       return this.dispatch(trigger, request, cpca.params && { job: CPCA_JOB, params: cpca.params }, record,
@@ -321,8 +333,11 @@ export class BusinessJobRoute {
   }
 
   private authorized(trigger: Trigger): boolean {
-    return !!standaloneText(trigger) && trigger.actor.source === trigger.source && this.host.listened(trigger) &&
-      !!allowedSender(this.host.store.settings(), trigger.actor)
+    const settings = this.host.store.settings()
+    const principal = principalForTrigger(settings, trigger)
+    const text = standaloneRequest(trigger)
+    return !!text && !!principal && principal.source === trigger.source && this.host.listened(trigger)
+      && !!allowedSender(settings, principal)
   }
 
   private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true, table?: ResultTable): void {

@@ -37,14 +37,14 @@ export const requestText = (trigger: Trigger) =>
   (typeof trigger.meta.taskDirectiveText === 'string' ? trigger.meta.taskDirectiveText
     : typeof trigger.meta.authorText === 'string' ? trigger.meta.authorText : trigger.text).trim()
 
-export function standaloneText(trigger: Trigger): string | undefined {
-  if (!trigger.human || !trigger.addressed || trigger.meta.forwarded) return
+export function standaloneText(trigger: Trigger, allowNonHuman = false): string | undefined {
+  if ((!trigger.human && !allowNonHuman) || !trigger.addressed || trigger.meta.forwarded) return
   const text = requestText(trigger)
   return text && !/^[>＞]/.test(text) ? text : undefined
 }
 
-export function cpcaIntent(trigger: Trigger): { params?: CpcaParams } | undefined {
-  const text = standaloneText(trigger)
+export function cpcaIntent(trigger: Trigger, allowNonHuman = false): { params?: CpcaParams } | undefined {
+  const text = standaloneText(trigger, allowNonHuman)
   if (!text) return
   const tokens = text.split(/\s+/)
   const prefix = /^(?:\/job|run)$/i.test(tokens[0]!.normalize('NFKC')) ? 1 : 0

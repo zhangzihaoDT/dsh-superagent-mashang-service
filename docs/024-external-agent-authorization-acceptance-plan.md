@@ -1,10 +1,10 @@
-# 024 Phase 4-B.2 外部 Agent 授权验收方案
+# 024 Phase 4-B.2 外部 Agent 授权验收方案（原计划）
 
-> 历史记录：本方案写于 2026-12-03，基于当时的 HEAD `7285095`，状态为 **PAUSED / BLOCKED**。方案未执行，也不描述当前运行时。敏感标识已省略。
+> 原方案写于 2026-12-03、基于 `7285095`。其独立 External Agent 权限矩阵已被当前设计取代（`docs/033-external-agent-principal-binding.md`）。当前机制已用合成数据完成定向验证；真实身份和生产验收仍 **BLOCKED**。敏感标识已省略。
 
-## 状态
+## 原计划状态（历史）
 
-外部 Agent 授权尚未实现。[023](023-external-agent-authorization-evidence-verification.md) 的证据核验仍为 **BLOCKED**：发送方租户、App ID、Open ID 和 identity namespace 还不能绑定到同一个可信主体。本文记录的是在 [022](022-external-agent-authorization-design.md) 完成评审、证据缺口关闭后才会执行的验收方案。
+原稿计划在证据关闭后实施独立授权。该授权方式已取消：现在只实现身份映射，授权仍由 Human Allowlist 决定。生产证据核验仍参见 [023](023-external-agent-authorization-evidence-verification.md) 并保持 **BLOCKED**。
 
 ## 前置条件
 
@@ -40,3 +40,9 @@
 - 部署和任何真实生产查询仍需单独批准。
 
 [021 现状调查](021-external-agent-authorization-current-state.md) · [022 设计稿](022-external-agent-authorization-design.md) · [023 证据核验](023-external-agent-authorization-evidence-verification.md)
+
+## 实现后补充
+
+使用合成 Feishu Trigger、合成完整 provenance、临时宿主与 mock `ServiceQueries.run` 完成定向验证：精确绑定到现有白名单 Principal 时，`launch-lock-summary` 模拟执行一次；身份字段缺失、Tenant/App 不匹配、正文追加伪造 Principal 均无查询执行；排队后移除人工白名单会在执行前拒绝。Actor 保持非人类身份，测试不连接真实 Feishu/Service、不读取生产数据。见 `docs/033-external-agent-principal-binding.md`。
+
+原矩阵中的“仅允许两项只读 Job”不属于当前授权模型。没有新增 Job ACL；允许范围由所映射 Principal 的现有策略和各 Job 现有的审批、安全、执行前校验决定。

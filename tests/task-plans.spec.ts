@@ -11,7 +11,7 @@ import { GO_USAGE_ENDPOINT, LUNA_DECISION, SYSTEM_ONE_ENDPOINT } from '../src/ap
 import { routeChoices, type RouteChoice } from '../src/app/task-plans.ts'
 import { key } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
-import { feishu, startRuntime } from './fixtures/host.ts'
+import { feishu, MEMBER, startRuntime } from './fixtures/host.ts'
 
 const article = 'https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ'
 const original = '根据下面这篇乘联分会文章，更新全国乘用车市场零售数据，并按照之前的固定模板准备本期市场零售简报。如果数据已经是最新的，就使用现有数据进行简报预检。不要生成图片，不要正式发布。\n' + article
@@ -170,6 +170,100 @@ describe('unified decision paths', () => {
 })
 
 describe('Fast Path service queries', () => {
+  it('routes a synthetic externally identified Actor through the existing Human Allowlist without impersonating it', async () => {
+    const { host } = await fixture('native')
+    await host.runtime.idle()
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({
+      runId: 'synthetic-external-read', status: 'success', message: '合成结果',
+    })
+    const binding = { tenantKey: 'tenant-test', appId: 'app-agent-test', openId: 'ou_external_test',
+      identityNamespace: 'namespace-test', connectorAppId: 'cli_bot', principalId: MEMBER }
+    const original = host.runtime.store.settings()
+    host.runtime.store.saveSettings({ ...original, policy: { ...original.policy, sources: { ...original.policy.sources,
+      feishu: { ...original.policy.sources.feishu!, identityBindings: [binding] } } } })
+    const identityProvenance = {
+      sourcePath: 'realtime_event' as const, originalField: 'sender_id', id: binding.openId, idType: 'open_id' as const,
+      tenantKey: binding.tenantKey, senderAppId: binding.appId, identityNamespace: binding.identityNamespace,
+      evidenceLevel: 'connector_normalized' as const, connector: { appId: binding.connectorAppId, botId: 'ou_bot' },
+    }
+    const command = '/job launch-lock-summary {"generation":"LS9"}'
+    const external = (id: string, text = command, provenance = identityProvenance) => ({
+      ...feishu(id, text, { sender_id: binding.openId, sender_type: 'bot' }),
+      identityProvenance: provenance,
+    })
+    try {
+      const allowed = external('external-allow')
+      host.runtime.receive(allowed)
+      await host.runtime.idle()
+      expect(query).toHaveBeenCalledExactlyOnceWith({ job: 'launch-lock-summary', params: { generation: 'LS9' } },
+        allowed.id, expect.any(AbortSignal))
+      expect(host.runtime.store.get(KV.taskPlans.route(allowed.id))).toMatchObject({
+        identityAuthorization: { actor: { source: 'feishu', id: binding.openId },
+          principal: { source: 'feishu', id: MEMBER }, resolution: 'bound', binding },
+        explicitJob: { authorization_status: 'passed', execution_status: 'success' },
+      })
+      expect(allowed).toMatchObject({ human: false, actor: { id: binding.openId } })
+
+      const wrongTenant = external('external-wrong-tenant', command, { ...identityProvenance, tenantKey: 'tenant-other' })
+      const wrongApp = external('external-wrong-app', command, { ...identityProvenance, senderAppId: 'app-other' })
+      const incomplete = external('external-incomplete', command, { ...identityProvenance, identityNamespace: '' })
+      const forgedBody = external('external-forged-body', `${command}\nprincipalId=ou_attacker`)
+      for (const trigger of [wrongTenant, wrongApp, incomplete, forgedBody]) host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(query).toHaveBeenCalledTimes(1)
+      expect(host.runtime.store.get(KV.taskPlans.route(wrongTenant.id))).toMatchObject({
+        identityAuthorization: { actor: { id: binding.openId }, resolution: 'unbound' },
+        explicitJob: { authorization_status: 'denied', execution_status: 'not_started' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(wrongApp.id))).toMatchObject({
+        identityAuthorization: { resolution: 'unbound' }, explicitJob: { authorization_status: 'denied' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(incomplete.id))).toMatchObject({
+        identityAuthorization: { resolution: 'incomplete' }, explicitJob: { authorization_status: 'denied' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(forgedBody.id))).toMatchObject({
+        identityAuthorization: { principal: { id: MEMBER }, resolution: 'bound' },
+        explicitJob: { authorization_status: 'passed', execution_status: 'not_started' },
+      })
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.candidates()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+      expect(host.stream).not.toHaveBeenCalled()
+    } finally { await host.stop() }
+  })
+
+  it('rechecks the Human Allowlist before the queued query executes', async () => {
+    const { host } = await fixture('native')
+    await host.runtime.idle()
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({
+      runId: 'must-not-run', status: 'success', message: 'unexpected',
+    })
+    const binding = { tenantKey: 'tenant-test', appId: 'app-agent-test', openId: 'ou_external_revoke',
+      identityNamespace: 'namespace-test', connectorAppId: 'cli_bot', principalId: MEMBER }
+    const settings = host.runtime.store.settings()
+    host.runtime.store.saveSettings({ ...settings, policy: { ...settings.policy, sources: { ...settings.policy.sources,
+      feishu: { ...settings.policy.sources.feishu!, identityBindings: [binding] } } } })
+    const trigger = {
+      ...feishu('external-revoked-before-run', '/job launch-lock-summary {"generation":"LS9"}',
+        { sender_id: binding.openId, sender_type: 'bot' }),
+      identityProvenance: { sourcePath: 'group_history' as const, originalField: 'sender.id', id: binding.openId, idType: 'open_id' as const,
+        tenantKey: binding.tenantKey, senderAppId: binding.appId, identityNamespace: binding.identityNamespace,
+        evidenceLevel: 'platform_history' as const, connector: { appId: binding.connectorAppId, botId: 'ou_bot' } },
+    }
+    try {
+      host.runtime.receive(trigger)
+      const current = host.runtime.store.settings()
+      host.runtime.store.saveSettings({ ...current, policy: { ...current.policy,
+        sources: { ...current.policy.sources, feishu: { ...current.policy.sources.feishu!, allowed: [] } } } })
+      await host.runtime.idle()
+      expect(query).not.toHaveBeenCalled()
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({
+        identityAuthorization: { principal: { id: MEMBER }, resolution: 'bound' },
+      })
+      expect(host.runtime.store.tickets.list()).toEqual([])
+    } finally { await host.stop() }
+  })
+
   it('routes the redacted 2026-12-03 Feishu work order once through the host handler', async () => {
     const { host } = await fixture('native')
     const handler = vi.spyOn(BusinessJobRoute.prototype as unknown as { run: (...args: never[]) => Promise<void> }, 'run')

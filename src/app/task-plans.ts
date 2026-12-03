@@ -2,6 +2,7 @@
 import type { Trigger } from '../core/index.ts'
 import { BUSINESS_JOBS, type BusinessJobId } from './business-jobs.ts'
 import { CPCA_JOB, CPCA_JOB_SPEC } from './managed-projects.ts'
+import type { ActorRef, TrustedIdentityBinding } from '../core/index.ts'
 import type { ServiceQueryId } from './service-query-params.ts'
 import { requestUrls } from './cpca-intent.ts'
 
@@ -42,6 +43,12 @@ export interface TaskDecisionRecord {
   startedAt: string
   decisionId: string
   attempts: DecisionAttempt[]
+  identityAuthorization?: {
+    actor: ActorRef
+    principal?: ActorRef
+    resolution: 'human' | 'bound' | 'unbound' | 'incomplete' | 'conflict'
+    binding?: TrustedIdentityBinding
+  }
   path?: 'fast' | 'native'
   job?: RegisteredJob
   outcome?: 'queued' | 'clarification' | 'refused' | 'unavailable'

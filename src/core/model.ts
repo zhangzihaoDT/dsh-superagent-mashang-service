@@ -26,11 +26,23 @@ export interface IdentityProvenance {
   idType: 'open_id' | 'user_id' | 'union_id' | 'app_id' | 'unknown'
   reportedIdType?: string
   tenantKey?: string
+  /** Sender's application ID, distinct from connector.appId (the receiving application's ID). */
+  senderAppId?: string
   identityNamespace?: string
   evidenceLevel: 'platform_history' | 'connector_normalized'
   senderId?: string
   openBotId?: string
   connector?: { appId: string; botId: string; version?: string }
+}
+
+/** Trusted source-identity match configured by an administrator; it maps identity only, and grants no permission by itself. */
+export interface TrustedIdentityBinding {
+  tenantKey: string
+  appId: string
+  openId: string
+  identityNamespace: string
+  connectorAppId: string
+  principalId: string
 }
 
 /** One immutable event produced by a source. `text` and `meta` are untrusted external data. */
@@ -129,7 +141,7 @@ interface Received { source?: string; scope?: Record<string, unknown>; row?: str
  * `sender` names the allowed sender at acceptance time, and `rules` the rules an assessment matched.
  */
 export type MandateBasis = Received & { sender?: string; rules?: string[] } & (
-  | { via: 'addressed'; addressed: 'mention' | 'direct' }
+  | { via: 'addressed'; addressed: 'mention' | 'direct'; principal?: ActorRef; identityBinding?: TrustedIdentityBinding }
   | { via: 'followup'; authority?: string }
   | { via: 'admission'; cell: AdmissionCell; addressed?: 'mention' | 'direct'; observation?: { mode: AcceptMode } }
   | { via: 'listed'; addressed?: 'mention' | 'direct'; observation?: { mode?: AcceptMode }; authority?: string }

@@ -1,6 +1,6 @@
 # 023 · Phase 4-B.1 External Agent Authorization Evidence Verification
 
-> 历史证据核验：结论仍为 **BLOCKED**。基于 `7285095`，不覆盖当前 HEAD `7ae8415`。敏感 ID 已替换为占位符。
+> 生产证据核验仍为 **BLOCKED**。原核验基于 `7285095`；其后已加入默认无绑定的通用机制，见 `docs/033-external-agent-principal-binding.md`。敏感 ID 已替换为占位符。
 
 核验日期为 2026-12-03。范围为本地源码、现有归档中与指定对象匹配的元数据，以及本机服务管理元数据。
 
@@ -155,3 +155,9 @@
 ## 13. 阶段决策
 
 **BLOCKED。** 皮夹克身份四元组和两条消息的可信来源均未验证。LLM-chatbot 的接收角色在设计中正确，实际 App、Open ID、租户及连接器归属仍待证。当前代码未发现以接收应用赋值给发件人的路径，但三路 ID 取值不同，无法排除混淆。IMM 可作为固定授权 Source，前提是补齐生产绑定证据。022 后续仅需细化证据契约与首见低证据的处理条件。补证和评审完成前，Phase 4-B.2 保持为验收方案。
+
+## 14. 实现后状态复核（2026-12-03）
+
+代码现在能表达精确绑定，但并未改变本节生产证据结论。当前 Feishu 映射要求发送方 `tenantKey`、发送方 `appId`、`openId`、`identityNamespace`、接收连接器 `connector.appId` 全部来自可信 Trigger provenance 并逐项相等；Principal 只作为同一 Feishu Source 的 `principalId`，仍须在人工白名单中。实时 provenance 未提供发送方 Tenant/App/namespace；历史字段仅在 API 响应实际包含 `tenant_key`、`app_id`、`identity_namespace` 时被保留。未确认平台会提供这些值，也未写入真实身份绑定。
+
+因此：**机制已实现，真实身份及部署授权仍 BLOCKED。** 任何字段缺失、Actor 与 provenance ID 冲突、租户/App/命名空间/接收 Connector 不匹配、无绑定或非唯一映射均不解析 Principal。正文、显示名和 untrusted `meta` 不参与身份解析。该实现后的证据状态和限制以 `docs/033-external-agent-principal-binding.md` 为准。

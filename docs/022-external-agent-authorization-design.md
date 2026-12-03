@@ -1,6 +1,6 @@
-# 022 Phase 4-B External Agent Authorization 设计
+# 022 Phase 4-B External Agent Authorization 设计（历史稿）
 
-> 历史设计稿：状态为待评审，未实施。基于 `7285095`；不覆盖当前 HEAD `7ae8415`，也不构成已批准的生产方案。
+> **已被当前决策取代。** 本文保留 2026-12-03 的原始草稿，尤其是独立 External Agent Grant / Job Permission 的部分；这些不再是实施方案。当前设计与边界见 `docs/033-external-agent-principal-binding.md`。当前实现不创建 External Agent Permission、Role 或 Job ACL。
 
 状态为待评审。适用于 `dsh-superagent-mashang-service`。本阶段交付架构设计，详见 [021 现状调查](021-external-agent-authorization-current-state.md) 和 [020 只读 Job 验收](020-fast-path-expansion-v1-acceptance.md)。
 

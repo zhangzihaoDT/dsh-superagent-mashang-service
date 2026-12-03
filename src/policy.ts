@@ -1,12 +1,13 @@
 /**
  * Runtime settings schemas, assessment validation, and policy gate evaluation.
- * Who may originate work is configured per Source in that Source's own identities; the Policy never maps a person across Sources.
+ * Who may originate work is configured per Source. A source may bind a complete external identity to a Principal within
+ * that same Source; the binding resolves identity only and all authorization still uses the Principal's Human Allowlist row.
  */
 import { LIMITS } from './limits.ts'
 import { z } from 'zod'
 import { ADMISSION_DEFAULTS, type Admission, type AdmissionCell, type AdmissionRow } from './admission.ts'
 import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type SourceScope, type Strength, type Thread, type Ticket,
-  type Trigger, type ActorRef, type GateResult } from './core/index.ts'
+  type Trigger, type ActorRef, type GateResult, type TrustedIdentityBinding } from './core/index.ts'
 import { sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
 
@@ -71,6 +72,18 @@ export const RoleModelSchema = z.object({ provider: z.string().trim().min(1), mo
 export type RoleModel = z.infer<typeof RoleModelSchema>
 
 export const AllowedSchema = z.object({ id: z.string().trim().min(1).max(200), name: z.string().trim().max(100).optional() }).strict()
+export const TrustedIdentityBindingSchema: z.ZodType<TrustedIdentityBinding> = z.object({
+  tenantKey: z.string().trim().min(1).max(256),
+  appId: z.string().trim().min(1).max(256),
+  openId: z.string().trim().min(1).max(256),
+  identityNamespace: z.string().trim().min(1).max(256),
+  connectorAppId: z.string().trim().min(1).max(256),
+  principalId: z.string().trim().min(1).max(200),
+}).strict()
+export const TrustedIdentityBindingsSchema = z.array(TrustedIdentityBindingSchema)
+  .refine(bindings => new Set(bindings.map(binding => JSON.stringify([
+    binding.tenantKey, binding.appId, binding.openId, binding.identityNamespace, binding.connectorAppId,
+  ]))).size === bindings.length, 'Duplicate trusted identity bindings')
 const Weak = z.enum(['inferred', 'ignore'])
 export const AdmissionRowSchema: z.ZodType<AdmissionRow> = z.object({ listedUnaddressed: Weak.optional(), unlistedAddressed: z.enum(['explicit', 'inferred', 'ignore']).optional(), unlistedUnaddressed: Weak.optional() }).strict()
 export const AdmissionTableSchema = z.record(z.string(), AdmissionRowSchema)
@@ -108,7 +121,7 @@ export type SettingsBlock = 'policy' | 'eval' | 'executor' | `source:${string}`
 export type SettingsSave = SettingsBlock | 'pause'
 export type SettingsOrigin = 'panel' | 'tool' | 'sync'
 
-export const POLICY_REVISION = 'mandate-v3'
+export const POLICY_REVISION = 'mandate-v4'
 /**
  * Compute a version hash for settings that affect work authorization.
  * Changes to models, concurrency, pause state, or polling intervals do not invalidate existing decisions.
@@ -118,6 +131,43 @@ export function policyVersion(settings: Settings): string {
 }
 export function allowedSender(settings: Settings, actor: ActorRef): z.infer<typeof AllowedSchema> | undefined {
   return settings.policy.sources[actor.source]?.allowed.find(entry => sameName(entry.id, actor.id))
+}
+export type PrincipalResolution =
+  | { kind: 'human'; principal: ActorRef }
+  | { kind: 'bound'; principal: ActorRef; binding: TrustedIdentityBinding }
+  | { kind: 'unbound' | 'incomplete' | 'conflict' }
+
+/**
+ * Resolve a non-human source Actor to a Human Principal only from a complete, exact, administrator-configured identity
+ * binding. The message body and display names are never consulted. Resolution grants no permission; callers must still
+ * invoke allowedSender(settings, principal).
+ */
+export function resolvePrincipal(settings: Settings, trigger: Trigger): PrincipalResolution {
+  if (trigger.human) return trigger.actor.source === trigger.source
+    ? { kind: 'human', principal: trigger.actor } : { kind: 'conflict' }
+  if (trigger.actor.source !== trigger.source || !trigger.actor.id) return { kind: 'conflict' }
+  const identity = trigger.identityProvenance
+  if (!identity) return { kind: 'incomplete' }
+  if (identity.id !== trigger.actor.id || identity.idType !== 'open_id') return { kind: 'conflict' }
+  const { tenantKey, senderAppId, identityNamespace, connector } = identity
+  if (!tenantKey || !senderAppId || !identityNamespace || !connector?.appId) return { kind: 'incomplete' }
+  const parsed = TrustedIdentityBindingsSchema.safeParse(settings.policy.sources[trigger.source]?.identityBindings ?? [])
+  if (!parsed.success) return { kind: 'conflict' }
+  const matches = parsed.data.filter(binding => binding.tenantKey === tenantKey && binding.appId === senderAppId
+    && binding.openId === identity.id && binding.identityNamespace === identityNamespace
+    && binding.connectorAppId === connector.appId)
+  if (matches.length !== 1) return matches.length ? { kind: 'conflict' } : { kind: 'unbound' }
+  return { kind: 'bound', principal: { source: trigger.source, id: matches[0]!.principalId }, binding: matches[0]! }
+}
+/** Human identity remains its source Actor; an external Actor is resolved only by `resolvePrincipal`'s trusted binding. */
+export function principalForTrigger(settings: Settings, trigger: Trigger): ActorRef | undefined {
+  const resolution = resolvePrincipal(settings, trigger)
+  return resolution.kind === 'human' || resolution.kind === 'bound' ? resolution.principal : undefined
+}
+function configuredBinding(settings: Settings, actor: ActorRef, principal: ActorRef, binding: TrustedIdentityBinding): boolean {
+  if (actor.source !== principal.source || actor.id !== binding.openId || principal.id !== binding.principalId) return false
+  const parsed = TrustedIdentityBindingsSchema.safeParse(settings.policy.sources[actor.source]?.identityBindings ?? [])
+  return parsed.success && parsed.data.some(current => JSON.stringify(current) === JSON.stringify(binding))
 }
 /** Look up `actor` in the Source's `bots` policy list (validated by the Source's kind), whose messages are admitted as inferred candidates at most. */
 export function listedBot(settings: Settings, actor: ActorRef): z.infer<typeof AllowedSchema> | undefined {
@@ -189,7 +239,21 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
   return {
     version, paused: settings.paused, evalTimeoutMs: settings.eval.timeoutSeconds * 1000,
     gate(trigger: Trigger, thread, tickets) {
-      if (!trigger.human) return machineGate(trigger)
+      if (!trigger.human) {
+        const resolution = resolvePrincipal(settings, trigger)
+        if (resolution.kind === 'bound') {
+          const scope = listened(sources, trigger.source, trigger.meta)
+          if (!scope.listened) return { admissible: false, reason: 'not_listened' }
+          const listed = allowedSender(settings, resolution.principal)
+          if (trigger.addressed && listed) return { admissible: true, strength: 'explicit', basis: {
+            source: trigger.source, scope: trigger.meta, ...scope.row === undefined ? {} : { row: scope.row },
+            via: 'addressed', addressed: trigger.addressed,
+            sender: senderName(listed), principal: resolution.principal, identityBinding: resolution.binding,
+          } }
+          return { admissible: false, reason: listed ? 'no_mention' : 'not_a_member' }
+        }
+        return machineGate(trigger)
+      }
       const allowed = allowedSender(settings, trigger.actor)
       const scope = listened(sources, trigger.source, trigger.meta)
       const row = scope.listened ? scope.row : undefined
@@ -217,6 +281,12 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const current = source && basis.scope ? listened(sources, source, basis.scope) : undefined
       if (current && !current.listened) return false
       const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
+      if (basis.via === 'addressed') {
+        if (basis.principal || basis.identityBinding) return !!basis.principal && !!basis.identityBinding
+          && configuredBinding(settings, mandate.actor, basis.principal, basis.identityBinding)
+          && !!allowedSender(settings, basis.principal)
+        return !!allowedSender(settings, mandate.actor)
+      }
       // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
       if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))
       // A bot's candidate holds only while the bot remains on its Source's bot list and passes the observation checks below.

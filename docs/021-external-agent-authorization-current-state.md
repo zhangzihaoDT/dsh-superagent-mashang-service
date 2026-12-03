@@ -1,6 +1,12 @@
 # 021 External Agent Authorization 现状调查
 
-> 历史基线：本调查针对 `7285095` 编写；当前 HEAD 已为 `7ae8415`。本文保留调查结论，不代表当前运行时、生产配置或部署已验收。
+> 历史调查基线：本文原针对 `7285095` 编写。当前工作区已加入身份绑定实现，详见 `docs/033-external-agent-principal-binding.md`。本文保留原始现状调查；不代表生产配置或部署已验收。
+
+## 当前工作区补充（2026-12-03）
+
+已实现通用的 Feishu Actor → 同 Source Human Principal 解析。入站 `ActorRef` 与 `human` 标记不改写；完整且精确匹配的可信 provenance 才可解析 Principal，之后仍由 `allowedSender(settings, principal)` 判断。`BusinessJobRoute` 在 Intake fanout/Eval 前消费外部显式 Job 尝试，并在入队与执行时复核映射和人工白名单。映射本身不授予 Job 权限。
+
+实时 Feishu provenance 当前只有发送者 ID 及接收连接器信息，缺发送方 Tenant、App 和身份 namespace；历史/Thread 路径也只会保留平台响应确实提供的可选字段。仓库没有配置任何真实绑定。因此此改动提供机制和合成测试，**不证明或启用任何真实外部主体**。旧 021 描述是实现前状态；新的实现边界见 `docs/033-external-agent-principal-binding.md`。
 
 调查日期为 2026-12-03。范围为本地 `v0.2.0`（`ef6633f`）、调查时 HEAD（`7285095`）及工作区源码。仓库根目录及其上一级未发现 `AGENTS.md`。调查沿用仓库 README、[002 Authorization](002-authorization.md)、[007 Architecture](007-architecture.md)、[013 Business Jobs](013-business-jobs.md)、[015 Task Plans](015-task-plans.md) 和 [020 Fast Path 验收](020-fast-path-expansion-v1-acceptance.md)。
 

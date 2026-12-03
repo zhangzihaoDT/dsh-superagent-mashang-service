@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { FeishuBotSchema } from '../deployment.ts'
+import { TrustedIdentityBindingsSchema } from '../policy.ts'
 import { feishuLink, sendFeishu } from './feishu-channel.ts'
 import { feishuThreadContext } from './feishu-read.ts'
 import { refreshChatNames, runFeishu } from './feishu-loops.ts'
@@ -75,10 +76,21 @@ export const feishuKind: SourceKind<FeishuConfig> = {
       syncChat: z.string().regex(/^(oc_[a-zA-Z0-9]+)?$/).default(''),
       bots: z.array(z.object({ id: z.string().regex(/^(cli|ou)_[a-zA-Z0-9]+$/), name: z.string().trim().max(100).optional() }).strict())
         .refine(bots => new Set(bots.map(bot => bot.id)).size === bots.length, 'Duplicate bot ids').optional(),
+      identityBindings: TrustedIdentityBindingsSchema.optional(),
     }).strict(),
     fields: [
       { key: 'allowed', type: 'rows', label: { zh: '能发起工作的飞书用户', en: 'Feishu users who may originate work' },
         columns: [{ key: 'id', type: 'text', label: { zh: 'open_id', en: 'open_id' }, pattern: 'ou_[a-zA-Z0-9]+' }, { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] },
+      { key: 'identityBindings', type: 'rows', label: { zh: '可信身份到人工白名单 Principal 的映射', en: 'Trusted identities mapped to Human Allowlist Principals' },
+        hint: { zh: '仅在租户、发送方 App、open_id、身份命名空间和接收连接器 App 五项都由可信来源提供且精确匹配时生效。映射本身不授权；Principal 必须已在上方人工白名单。不要填写未经核实的生产身份。', en: 'Applies only when tenant, sender App, open_id, identity namespace, and receiving connector App are all present from trusted provenance and match exactly. A mapping grants no permission by itself; the Principal must already be in the Human Allowlist above. Do not enter unverified production identities.' },
+        columns: [
+          { key: 'openId', type: 'text', label: { zh: '发送方 open_id', en: 'Sender open_id' }, pattern: 'ou_[A-Za-z0-9_-]+' },
+          { key: 'tenantKey', type: 'text', label: { zh: '发送方租户', en: 'Sender tenant' } },
+          { key: 'appId', type: 'text', label: { zh: '发送方 App ID', en: 'Sender App ID' } },
+          { key: 'identityNamespace', type: 'text', label: { zh: '身份命名空间', en: 'Identity namespace' } },
+          { key: 'connectorAppId', type: 'text', label: { zh: '接收连接器 App ID', en: 'Receiving connector App ID' } },
+          { key: 'principalId', type: 'text', label: { zh: '人工白名单 open_id', en: 'Human Allowlist open_id' }, pattern: 'ou_[A-Za-z0-9_-]+' },
+        ] },
       { key: 'syncChat', type: 'text', pattern: '(oc_[a-zA-Z0-9]+)?', label: { zh: '同步来源群', en: 'Sync chat' }, choose: { zh: '不同步', en: 'Do not sync' },
         hint: { zh: '同步时，名单变成这个群里的人：新成员加入，离开的人移除，名字取群里的名字。启动时和点同步时进行。', en: 'Syncing makes the list the people in this chat: new members join, people who left are removed, and names follow the chat. It runs at startup and on Sync.' } },
       { key: 'bots', type: 'rows', label: { zh: '消息可以成为候选的机器人', en: 'Bots whose messages may become candidates' },

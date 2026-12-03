@@ -28,7 +28,7 @@ export class Intake extends EnginePart {
       return 'filtered'
     }
     this.repo.triggers.save(trigger)
-    if (this.options.routeExplicit && trigger.human && trigger.addressed) {
+    if (this.options.routeExplicit && trigger.addressed) {
       const explicit = this.options.routeExplicit(trigger)
       if (explicit) {
         const disposition = this.repo.triggers.disposition(trigger.id) ?? { fanout: [], at }

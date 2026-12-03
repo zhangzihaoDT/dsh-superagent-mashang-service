@@ -173,7 +173,13 @@ it('lists each Source\'s bots next to its people and saves them, and sets the Gi
     await click([...list(label).querySelectorAll('button')].find(button => button.textContent === zh.addRow)!)
     return [...list(label).querySelectorAll('.dt-rows-item')].at(-1)!
   }
-  expect(lists()).toEqual(['能发起工作的飞书用户', '消息可以成为候选的机器人'])
+  expect(lists()).toEqual(['能发起工作的飞书用户', '可信身份到人工白名单 Principal 的映射', '消息可以成为候选的机器人'])
+  const identity = await add('可信身份到人工白名单 Principal 的映射')
+  const identityFields = ['发送方 open_id', '发送方租户', '发送方 App ID', '身份命名空间', '接收连接器 App ID', '人工白名单 open_id']
+  const identityValues = ['ou_external', 'tenant-test', 'app-agent-test', 'namespace-test', 'cli_receiver', 'ou_alice']
+  for (const [index, label] of identityFields.entries()) {
+    await type(identity.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!, identityValues[index]!)
+  }
   const bot = await add('消息可以成为候选的机器人')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="App ID 或 open_id"]')!, 'cli_reviewer')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="名字"]')!, '评审机器人')
@@ -187,6 +193,10 @@ it('lists each Source\'s bots next to its people and saves them, and sets the Gi
   expect(field<HTMLSelectElement>('新 Issue · 名单外 · 点名智能体').value).toBe('ignore')
   await click(zh.save)
   expect(server.settings.policy.sources.feishu!.bots).toEqual([{ id: 'cli_reviewer', name: '评审机器人' }])
+  expect(server.settings.policy.sources.feishu!.identityBindings).toEqual([{
+    openId: 'ou_external', tenantKey: 'tenant-test', appId: 'app-agent-test', identityNamespace: 'namespace-test',
+    connectorAppId: 'cli_receiver', principalId: 'ou_alice',
+  }])
   expect(server.settings.policy.sources.github!.bots).toEqual([{ id: 'dependabot[bot]' }])
 })
 

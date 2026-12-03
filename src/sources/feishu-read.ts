@@ -16,7 +16,9 @@ const sourceSchema = z.object({
 })
 const messageSchema = z.object({
   message_id: messageId, chat_id: z.string(), content: z.string().optional(), msg_type: z.string(),
-  sender: z.object({ id: z.string(), name: z.string().optional(), open_bot_id: z.string().optional(), sender_type: z.string(), id_type: z.string().optional().catch(undefined), tenant_key: z.string().optional().catch(undefined) }),
+  sender: z.object({ id: z.string(), name: z.string().optional(), open_bot_id: z.string().optional(), sender_type: z.string(),
+    id_type: z.string().optional().catch(undefined), tenant_key: z.string().optional().catch(undefined),
+    app_id: z.string().optional().catch(undefined), identity_namespace: z.string().optional().catch(undefined) }),
   create_time: z.string(), update_time: z.string().optional(), updated: z.boolean().optional(), deleted: z.boolean().optional(),
   mentions: z.array(z.object({ id: z.string(), name: z.string().optional(), key: z.string().optional() })).optional(),
   message_app_link: z.string().optional(), thread_id: z.string().optional(), root_id: z.string().optional(), parent_id: z.string().optional(),

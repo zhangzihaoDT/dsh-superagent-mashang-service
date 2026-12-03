@@ -5,7 +5,8 @@ import type { FeishuMessage, FeishuRef } from './feishu-read.ts'
 
 export const SOURCE = 'feishu'
 const IdType = z.enum(['open_id', 'user_id', 'union_id', 'app_id'])
-type HistorySender = { id: string; id_type?: string | undefined; tenant_key?: string | undefined; open_bot_id?: string | undefined }
+type HistorySender = { id: string; id_type?: string | undefined; tenant_key?: string | undefined; app_id?: string | undefined
+  identity_namespace?: string | undefined; open_bot_id?: string | undefined }
 
 export function historyIdentity(sender: HistorySender, sourcePath: IdentityProvenance['sourcePath']): IdentityProvenance {
   const openBotId = sourcePath === 'subscription_thread' ? sender.open_bot_id : undefined
@@ -18,6 +19,8 @@ export function historyIdentity(sender: HistorySender, sourcePath: IdentityProve
     ...(openBotId === undefined ? {} : { openBotId }),
     ...(sender.id_type === undefined ? {} : { reportedIdType: sender.id_type }),
     ...(sender.tenant_key === undefined ? {} : { tenantKey: sender.tenant_key }),
+    ...(sender.app_id === undefined ? {} : { senderAppId: sender.app_id }),
+    ...(sender.identity_namespace === undefined ? {} : { identityNamespace: sender.identity_namespace }),
   }
 }
 /** Constructs a Feishu reply channel address; records `direct` explicitly because both group and direct chat IDs start with `oc_`. */
@@ -123,7 +126,9 @@ export const HistoricalMessageSchema = z.looseObject({
   message_id: z.string(), chat_id: z.string(), create_time: z.string(),
   root_id: z.string().optional(), parent_id: z.string().optional(), thread_id: z.string().optional(),
   deleted: z.boolean().optional(), msg_type: z.string().optional(), message_app_link: z.string().optional(),
-  sender: z.looseObject({ id: z.string().default(''), sender_type: z.string(), id_type: z.string().optional().catch(undefined), tenant_key: z.string().optional().catch(undefined) }),
+  sender: z.looseObject({ id: z.string().default(''), sender_type: z.string(), id_type: z.string().optional().catch(undefined),
+    tenant_key: z.string().optional().catch(undefined), app_id: z.string().optional().catch(undefined),
+    identity_namespace: z.string().optional().catch(undefined) }),
   body: z.looseObject({ content: z.string() }).optional(),
   mentions: z.array(z.looseObject({ id: z.string(), key: z.string().optional(), name: z.string().optional() })).optional(),
 })
