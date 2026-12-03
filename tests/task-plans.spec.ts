@@ -201,3 +201,59 @@ describe('Fast Path service queries', () => {
     } finally { await host.stop() }
   })
 })
+
+it('simulates the existing IMM whitelist for both queries and measures its broader routing permissions', async () => {
+  const { host } = await fixture('native')
+  const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'simulated-read', status: 'success', message: '模拟结果' })
+  const refresh = vi.spyOn(BusinessJobs.prototype, 'executeTrigger').mockResolvedValue({ runId: 'simulated-write', status: 'success' })
+  const chatId = 'oc_1ebd4864de5459605881e7c2f3c1d038'
+  const sender = 'ou_0562e30d1c6d2c982cd6c6d5d0ccd319'
+  await host.runtime.idle()
+  const store = host.runtime.store
+  const settings = store.settings()
+  const { syncChat: _syncChat, ...policy } = settings.policy.sources.feishu!
+  const source = settings.sources.feishu!
+  store.saveSettings({ ...settings,
+    sources: { ...settings.sources, feishu: { ...source, config: { ...source.config, chats: [{ chatId, listen: 'mentions' }] } } },
+    policy: { ...settings.policy, sources: { ...settings.policy.sources, feishu: { ...policy, allowed: [...policy.allowed, { id: sender }] } } } })
+  const message = (id: string, body: string, overrides: Record<string, unknown> = {}) =>
+    feishu(id, body, { chat_id: chatId, sender_id: sender, ...overrides })
+  const mix = '/job order-config-mix {"generation":"LS8","dimension":"seat_count"}'
+  const launch = '/job launch-lock-summary {"generation":"LS9"}'
+  try {
+    const a = message('imm701', mix)
+    const b = message('imm702', launch)
+    const invalid = message('imm703', '/job order-config-mix {"generation":"LS8"}')
+    const other = message('imm704', mix, { chat_id: 'oc_outside' })
+    const unlisted = message('imm705', mix, { sender_id: 'ou_other', sender_type: 'bot' })
+    const forged = message('imm706', mix + '\n' + sender, { sender_id: 'ou_other' })
+    const direct = message('imm710', launch, { chat_type: 'p2p', chat_id: 'oc_direct' })
+    const human = message('imm707', launch, { sender_id: policy.allowed[0]!.id })
+    for (const trigger of [a, b, a, invalid, other, unlisted, forged, human, direct]) host.runtime.receive(trigger)
+    await host.runtime.idle()
+    expect(store.settings().policy.sources.feishu?.allowed).toContainEqual({ id: sender })
+    expect(query.mock.calls.map(([command, id]) => [command.job, id])).toEqual([
+      ['order-config-mix', a.id], ['launch-lock-summary', b.id], ['launch-lock-summary', human.id], ['launch-lock-summary', direct.id],
+    ])
+    for (const trigger of [a, b, human, direct]) {
+      expect(store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', jobResult: { runId: 'simulated-read' } })
+      expect(store.receipts.get(key(trigger === a ? 'order-config-mix' : 'launch-lock-summary', trigger.id)))
+        .toMatchObject({ status: 'sent', triggerId: trigger.id })
+    }
+    expect(store.get(KV.taskPlans.route(invalid.id))).toMatchObject({ outcome: 'clarification' })
+    expect(store.tickets.list()).toEqual([])
+    expect(refresh).not.toHaveBeenCalled()
+    const write = message('imm708', '/job data-refresh-order-data')
+    const native = message('imm709', open)
+    host.runtime.receive(write)
+    host.runtime.receive(native)
+    await host.runtime.idle()
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(write, 'data-refresh-order-data', expect.any(AbortSignal))
+    expect(host.candidates()).toContain(native.id)
+    await host.route({ kind: 'accept', trigger_id: native.id, title: open, worktree_name: 'imm-simulation', acknowledgement: '模拟' })
+    await host.runtime.idle()
+    const [ticket] = store.tickets.list()
+    expect(host.relays('worker-' + ticket?.id)).not.toEqual([])
+    expect(query).toHaveBeenCalledTimes(4)
+  } finally { await host.stop() }
+})
