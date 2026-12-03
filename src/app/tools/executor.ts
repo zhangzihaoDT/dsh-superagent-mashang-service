@@ -19,7 +19,8 @@ const replyCell = z.union([z.string().max(2000), z.number(), z.array(z.strictObj
 const replyTable = z.strictObject({
   columns: z.array(z.string().trim().min(1).max(80)).min(1).max(8),
   rows: z.array(z.array(replyCell)).min(1).max(100),
-  notes: z.array(z.string().trim().min(1).max(1500)).max(15).optional(),
+  notes: z.union([z.string().trim().min(1).max(1500),
+    z.array(z.string().trim().min(1).max(1500)).max(15)]).optional(),
 }).refine(table => table.rows.every(row => row.length === table.columns.length), 'Each row must have one cell per column.')
 
 export interface ExecutorToolsHost {

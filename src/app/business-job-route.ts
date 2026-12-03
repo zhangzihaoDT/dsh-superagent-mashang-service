@@ -325,7 +325,7 @@ export class BusinessJobRoute {
       const text = `${message}\n${footer}`
       try {
         const withFooter = table && ('columns' in table
-          ? { ...table, notes: [...table.notes, runLabel, ...route.split('\n').slice(1)] }
+          ? { ...table, footer: [table.footer, footer].filter(Boolean).join('\n\n') }
           : { ...table, notes: `${table.notes}\n\n${footer}` })
         this.reply(trigger, job, text, true, withFooter)
       } catch (error) {

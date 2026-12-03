@@ -49,7 +49,10 @@ function richCell(cell: TableCell, lineBreak = ' '): string {
   }).join('')
 }
 
-const notesMarkdown = (notes: string[]) => notes.map(note => '- ' + escapeCell(note)).join('\n')
+function formatNotes(notes: StructuredResultTable['notes'], rich: boolean): string {
+  if (typeof notes === 'string') return rich ? escapeCell(notes, '\n') : notes
+  return notes.map(note => rich ? '- ' + escapeCell(note) : '• ' + note).join('\n')
+}
 
 function structuredTable(table: StructuredResultTable): object {
   const fields = table.columns.map((display_name, index) => {
@@ -69,7 +72,11 @@ function structuredTable(table: StructuredResultTable): object {
 function tableElements(table: ReplyTable): object[] | undefined {
   if ('columns' in table) {
     if (!table.rows.length || table.rows.length > 100) return
-    return [markdown(table.introduction), structuredTable(table), ...(table.notes.length ? [markdown(notesMarkdown(table.notes))] : [])]
+    return [
+      markdown(table.introduction),
+      structuredTable(table),
+      ...[formatNotes(table.notes, true), table.footer].filter((text): text is string => !!text).map(markdown),
+    ]
   }
   const populated = table.sections.filter(section => section.rows.length > 0)
   if (!populated.length || populated.length > 5 || populated.some(section => section.rows.length > 100) || table.sections.length > 98) return
@@ -88,12 +95,10 @@ function structuredText(table: StructuredResultTable, rich: boolean): string {
       markdownRow(table.columns.map(() => '---')),
       ...table.rows.map(row => markdownRow(row.map(cell => richCell(cell)))),
     ].join('\n'),
-    notesMarkdown(table.notes),
   ] : [
     table.rows.map(row => '• ' + row.map((cell, index) => table.columns[index] + ' ' + plainCell(cell)).join(' · ')).join('\n'),
-    table.notes.map(note => '• ' + note).join('\n'),
   ]
-  return [table.introduction, ...sections].filter(Boolean).join('\n\n')
+  return [table.introduction, ...sections, formatNotes(table.notes, rich), table.footer].filter(Boolean).join('\n\n')
 }
 
 function tableMarkdown(table: ResultTable): string {

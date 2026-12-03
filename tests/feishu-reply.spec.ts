@@ -83,6 +83,25 @@ it('keeps numeric cells and all rows when a native table paginates', () => {
   expect(nativeTable.columns[1].data_type).toBe('number')
 })
 
+it('preserves lists where the answer uses them and keeps prose notes as prose', () => {
+  const points = '- 10 月上险 2,600 辆\n- 9 月上险 302 辆'
+  const post = prepareFeishuReply({ ...result, text: points })!
+  expect(JSON.parse(post.content).zh_cn.content[0][0].text).toBe(points)
+
+  const card = prepareFeishuReply({ ...result, table: {
+    introduction: points,
+    columns: ['月份', '上险量'],
+    rows: [['2026-10', 2600], ['2026-09', 302]],
+    notes: '按月度上险统计，数据截至 2026-10。',
+    footer: '运行编号 query-run',
+  } })!
+  const [intro, nativeTable, note, footer] = JSON.parse(card.content).body.elements
+  expect(intro.content).toBe(points)
+  expect(nativeTable.tag).toBe('table')
+  expect(note.content).toBe('按月度上险统计，数据截至 2026-10。')
+  expect(footer.content).toBe('运行编号 query-run')
+})
+
 it('persists a downgrade across restart, retries ambiguous failures without changing format, and drops a recalled target', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'feishu-reply-'))
   const path = join(directory, 'store.sqlite')

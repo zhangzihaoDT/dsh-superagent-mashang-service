@@ -173,7 +173,8 @@ it.each([
         ['用户车', [{ text: userCars + ' 笔 · 占比 ' }, { text: label, bold: share !== null }]],
         ['留存锁单', [{ text: String(retained), bold: true }, { text: ' 笔（按快照退款状态）' }]],
       ],
-      notes: expect.arrayContaining([expect.stringContaining('部分订单的订单类型未填'), expect.stringContaining('快照 snapshot-v1')]),
+      notes: expect.arrayContaining([expect.stringContaining('部分订单的订单类型未填')]),
+      footer: expect.stringContaining('快照 snapshot-v1'),
     })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

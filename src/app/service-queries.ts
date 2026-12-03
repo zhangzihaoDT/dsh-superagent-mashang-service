@@ -195,7 +195,7 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
   const message = [introduction, ...sections.flatMap(({ description, rows }) => [
     description, ...rows.map(row => `• ${row.label} ${row.count} 笔 · 全量占比 ${row.totalShare} · 已知项占比 ${row.knownShare}`),
   ]), ...notes].join('\n')
-  return { message, table: { introduction, sections, notes: notes.map(note => '- ' + note).join('\n') } }
+  return { message, table: { introduction, sections, notes: notes.join('\n\n') } }
 }
 
 export async function executeServiceQuery(root: string, snapshot: string, command: QueryCommand, signal: AbortSignal):
@@ -240,12 +240,13 @@ Promise<{ receipt: QueryReceipt; message: string; version: string; table?: Reply
     throw new Error('Service 查询回执与固定快照或规则不一致')
   }
   const { message, table } = render(command, receipt, scope)
-  const notes = [...receipt.warnings.map(w => `提示 · ${warningLabels[w.code] ?? w.code}`),
-    `快照 ${scope.snapshot_version} · 规则 ${rules.slice(0, 12)}`]
+  const warnings = receipt.warnings.map(w => `提示 · ${warningLabels[w.code] ?? w.code}`)
+  const provenance = `快照 ${scope.snapshot_version} · 规则 ${rules.slice(0, 12)}`
   const withNotes = table && ('columns' in table
-    ? { ...table, notes: [...table.notes, ...notes] }
-    : { ...table, notes: [table.notes, ...notes.map(note => '- ' + note)].join('\n') })
-  return { receipt, message: [message, ...notes].join('\n'), version: manifest.version, ...(withNotes && { table: withNotes }) }
+    ? { ...table, notes: [table.notes, ...warnings].flat().filter(Boolean), footer: provenance }
+    : { ...table, notes: [table.notes, warnings.length > 1 ? warnings.map(note => '- ' + note).join('\n') : warnings[0], provenance]
+      .filter(Boolean).join('\n\n') })
+  return { receipt, message: [message, ...warnings, provenance].join('\n'), version: manifest.version, ...(withNotes && { table: withNotes }) }
 }
 
 /** Claim one read-only execution per Trigger and save the verified receipt for Outbox recovery. */

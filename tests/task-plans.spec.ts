@@ -445,7 +445,7 @@ describe('Fast Path service queries', () => {
         expect(elements[2]).toMatchObject({ tag: 'table', rows: table.sections[0]!.rows })
       } else {
         expect(elements[1]).toMatchObject({ tag: 'table', rows: [{ col_0: '累计锁单', col_1: 10 }] })
-        expect(elements.at(-1).content).toContain('- 数据截止 2026-01-31')
+        expect(elements[2].content).toBe('- 数据截止 2026-01-31')
       }
       expect(elements.at(-1).content).toContain('运行编号 query-run')
       expect(host.stream).toHaveBeenCalledTimes(fallback ? 1 : 0)

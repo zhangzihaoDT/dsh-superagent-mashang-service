@@ -15,7 +15,8 @@ export interface StructuredResultTable {
   introduction: string
   columns: string[]
   rows: TableCell[][]
-  notes: string[]
+  notes: string | string[]
+  footer?: string
 }
 
 /** Stable key of a thread across the whole domain. */
