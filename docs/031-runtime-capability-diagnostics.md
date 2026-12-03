@@ -1,5 +1,7 @@
 # Phase 4-C.3.1 · Runtime Capability Diagnostics
 
+> 历史基线：本报告基于 `62d9641` 前后的工作区，记录了诊断实现和本地验收；后续 `62d9641` 的部署验收见 032 报告。PID 已脱敏。
+
 2026-12-03，北京时间。已实现运行能力只读诊断并完成本地验收，等待代码评审。本轮未部署。
 
 ## 接口与认证
@@ -29,7 +31,7 @@
 - `tests/http.spec.ts` 覆盖管理请求未授权、两个 Job 的实际 dispatcher 绑定、注册缺失、Schema 缺失和不一致、handler 未绑定、加载时摘要不可用、GET-only，以及读取前后的业务 effect 和执行记录不变。
 - `tests/task-plans.spec.ts` 验证既有查询路由和模拟执行。与 `tests/dsh-host-auth.spec.ts` 一起运行，3 个测试文件共 **51 项通过**，后者使用本机已安装的宿主认证包与隔离传输。
 - TypeScript 检查通过。使用独立临时源目录构建成功，并核对产物包含管理路由和模块求值元数据。诊断产物的入口 SHA-256 为 `9e2276816f4f76f6bc29434d1204676eebe9a8f3921f44dfde1f2df9300f4148`。该构建用于验证本地工作区，发布仍需提交后的干净构建和 release manifest。
-- 本机运行实例仍为 PID 86617。运行目录入口 SHA-256 仍为 `9fe797ab8c433bcd6cecfa2fd8d416729b6d485831523bdd26cbc9dd6ea07210`。
+- 本机运行实例仍为 PID `<pid>`。运行目录入口 SHA-256 仍为 `9fe797ab8c433bcd6cecfa2fd8d416729b6d485831523bdd26cbc9dd6ea07210`。
 
 [诊断与认证测试](../tests/http.spec.ts) · [任务路由测试](../tests/task-plans.spec.ts)
 
