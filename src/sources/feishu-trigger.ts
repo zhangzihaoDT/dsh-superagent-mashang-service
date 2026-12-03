@@ -19,6 +19,38 @@ export const feishuThreadId = (chatId: string, rootId: string | undefined, messa
 export const feishuTriggerId = (messageId: string): string => key('feishu', messageId)
 export const withMentionNames = (text: string, mentions: { key?: string | undefined; name?: string | undefined }[]): string =>
   mentions.reduce((result, mention) => mention.key && mention.name ? result.replaceAll(mention.key, `@${mention.name}`) : result, text)
+
+const attachmentOnlyTypes = /^(?:image|file|audio|media|sticker|merge_forward)$/i
+function postText(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const text: string[] = []
+  for (const item of value) {
+    if (Array.isArray(item)) { text.push(...postText(item)); continue }
+    if (!item || typeof item !== 'object') continue
+    const node = item as { tag?: unknown; text?: unknown; user_name?: unknown; user_id?: unknown; content?: unknown }
+    if (node.tag === 'text' && typeof node.text === 'string') text.push(node.text)
+    else if (node.tag === 'a' && typeof node.text === 'string') text.push(node.text)
+    else if (node.tag === 'at') text.push(`@${typeof node.user_name === 'string' ? node.user_name : typeof node.user_id === 'string' ? node.user_id : ''}`)
+    else if (node.tag === 'quote' || node.tag === 'img' || node.tag === 'media' || node.tag === 'file') continue
+    else if (Array.isArray(node.content)) text.push(...node.content.flatMap(paragraph => postText([paragraph])))
+  }
+  return text
+}
+
+/** Extract only current-message author text; never promote attachment, quote, or forwarded payloads to directives. */
+function authorText(content: string, type: string | undefined): string | undefined {
+  if (type && attachmentOnlyTypes.test(type)) return
+  let decoded: unknown
+  try { decoded = JSON.parse(content) } catch { return content.trim() ? content : undefined }
+  if (typeof decoded === 'string') return decoded.trim() ? decoded : undefined
+  if (!decoded || typeof decoded !== 'object') return
+  const value = decoded as { text?: unknown; content?: unknown }
+  if (type === 'post') {
+    const paragraphs = postText(value.content)
+    if (paragraphs.length) return paragraphs.join('\n')
+  }
+  return typeof value.text === 'string' && value.text.trim() ? value.text : undefined
+}
 /**
  * Parses a Feishu message timestamp into an ISO-8601 string: live events and the history API return epoch milliseconds as a
  * string, whereas topic/thread pages return a local timestamp string such as `2026-09-11 12:00`.
@@ -35,8 +67,13 @@ export function feishuTrigger(input: unknown, botId: string, botAppId: string, b
   const direct = event.chat_type === 'p2p'
   const mentioned = event.mentions.some(mention => mention.id === botId || mention.id === botAppId)
   const type = event.msg_type ?? event.message_type
+  const forwarded = type === 'merge_forward' || /<(?:forwarded_messages|merge_forward)\b/i.test(event.content)
+  const body = authorText(event.content, type)
+  let structured = false
+  try { const decoded: unknown = JSON.parse(event.content); structured = !!decoded && typeof decoded === 'object' } catch { /* Plain author text. */ }
+  const visibleText = body ?? (forwarded || (type && attachmentOnlyTypes.test(type)) || structured ? '' : event.content)
   const addressedMentions = event.mentions.filter(mention => mention.id === botId || mention.id === botAppId)
-  const directive = event.content.trimStart()
+  const directive = (body ?? '').trimStart()
   const leadingKey = addressedMentions.find(mention => mention.key && directive.startsWith(mention.key))?.key
   // The live CLI can expand mention tokens before emitting the text. Only a verified bot mention can supply a display prefix.
   const leadingName = addressedMentions.flatMap(mention => [mention.name, botName])
@@ -49,9 +86,11 @@ export function feishuTrigger(input: unknown, botId: string, botAppId: string, b
   return { id: feishuTriggerId(event.message_id), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
     actor: { source: SOURCE, id: event.sender_id }, human: event.sender_type === 'user',
     ...(direct ? { addressed: 'direct' as const } : mentioned ? { addressed: 'mention' as const } : {}),
-    at: feishuTime(event.create_time), text: withMentionNames(event.content, event.mentions),
+    at: feishuTime(event.create_time), text: withMentionNames(visibleText, event.mentions),
     channel: feishuChannel(event.chat_id, event.message_id, direct), ...(event.message_app_link ? { url: event.message_app_link } : {}),
     meta: { chatId: event.chat_id, messageId: event.message_id, direct, mentioned, ...(type && type !== 'text' ? { attachment: true } : {}),
+      ...(body === undefined || type === undefined || type === 'text' ? {} : { authorText: withMentionNames(body, event.mentions) }),
+      ...(forwarded ? { forwarded: true } : {}),
       ...(taskDirectiveText ? { taskDirectiveText } : {}), ...(event.root_id ? { rootId: event.root_id } : {}),
       ...(event.parent_id ? { parentId: event.parent_id } : {}), ...(event.thread_id ? { threadId: event.thread_id } : {}) } }
 }

@@ -4,16 +4,42 @@ import { allowedSender } from '../policy.ts'
 import { BUSINESS_JOBS, businessRoot, refreshIntent, type BusinessJobs, type BusinessJobId } from './business-jobs.ts'
 import type { CpcaBriefing } from './cpca-briefing.ts'
 import { cpcaIntent, cpcaNaturalParams, standaloneText } from './cpca-intent.ts'
+import { parseExplicitJob, type ExplicitJobRequest } from './explicit-job.ts'
 import { Later, type EffectPayloads, type Effects } from './effects.ts'
 import { CPCA_INGEST, CPCA_JOB, CPCA_JOB_SPEC, CPCA_REFRESH } from './managed-projects.ts'
 import { ServiceQueries } from './service-queries.ts'
-import { explicitQuery, naturalQuery, querySchemas, SERVICE_QUERY_IDS, type ServiceQueryId } from './service-query-params.ts'
+import { naturalQuery, querySchemas, SERVICE_QUERY_IDS, type QueryCommand, type ServiceQueryId } from './service-query-params.ts'
 import { queryCapabilities } from './runtime-capabilities.ts'
 import type { Store } from './store.ts'
 import { routeFooter } from './task-planning.ts'
 import type { RegisteredJob, TaskDecisionRecord } from './task-plans.ts'
 
 const isQuery = (job: string): job is ServiceQueryId => SERVICE_QUERY_IDS.some(id => id === job)
+
+export type ExplicitJobOutcome =
+  | { status: 'execute'; request: ExplicitJobRequest }
+  | { status: 'clarify'; reason: string }
+  | { status: 'reject'; reason: string }
+
+const outcomeStatus = (status: string): 'success' | 'partial_success' | 'failed' =>
+  status === 'partial_success' ? status
+    : ['success', 'preflight_passed', 'no_new_data', 'no_new_edition', 'updated', 'pending_review'].includes(status) ? 'success' : 'failed'
+const supportedLaunchInstruction = (value: string): boolean => {
+  const compact = value.normalize('NFKC').replace(/[\s，。；;：:、.!！?？]/g, '')
+  return /^(?:按)?上市以来(?:累计)?(?:普通)?锁单(?:口径)?(?:数|数量)?$/.test(compact)
+}
+function missingQueryParameters(job: ServiceQueryId, params: Record<string, unknown>): string[] {
+  if (job === 'launch-lock-summary') return Object.hasOwn(params, 'generation') ? [] : ['generation']
+  const missing = [
+    ...(Object.hasOwn(params, 'dimension') ? [] : ['dimension']),
+    ...(Object.hasOwn(params, 'generation') !== Object.hasOwn(params, 'family') ? [] : ['generation or family']),
+  ]
+  if (params.time_window === 'range') {
+    if (!Object.hasOwn(params, 'start_date')) missing.push('start_date')
+    if (!Object.hasOwn(params, 'end_date')) missing.push('end_date')
+  }
+  return missing
+}
 
 const statuses: Record<string, string> = {
   preflight_passed: '预检通过', no_new_data: '数据已是最新', no_new_edition: '数据已更新，最新周度期次未变化',
@@ -24,7 +50,24 @@ const statuses: Record<string, string> = {
 
 /** Validate an addressed request and dispatch through the existing, durable Job runners. */
 export class BusinessJobRoute {
-  private readonly effectHandler = (command: EffectPayloads['businessJob'], id: string) => this.run(command, id)
+  private readonly effectHandler = async (command: EffectPayloads['businessJob'], id: string) => {
+    try { await this.run(command, id) }
+    catch (error) {
+      if (error instanceof Later || this.host.signal.aborted) throw error
+      const { store } = this.host
+      const trigger = store.triggers.get(id)
+      const entry = KV.taskPlans.route(id)
+      const record = store.get(entry)
+      const explicitJob = record && 'attempts' in record ? record.explicitJob : undefined
+      if (!trigger || !record || !('attempts' in record) || !explicitJob) throw error
+      const failedAt = new Date().toISOString()
+      store.atomic(() => {
+        store.set(entry, { ...record, outcome: 'refused', completedAt: failedAt,
+          explicitJob: { ...explicitJob, route: 'reject', execution_status: 'failed', reason: 'execution_failed' } })
+        this.reply(trigger, command.job, '宿主 Job 执行失败，未转交 Worker。请检查宿主执行记录后再决定是否重试。')
+      })
+    }
+  }
 
   constructor(private readonly host: {
     store: Pick<Store, 'atomic' | 'settings' | 'triggers' | 'get' | 'set'>
@@ -53,57 +96,160 @@ export class BusinessJobRoute {
       this.host.queries.run === ServiceQueries.prototype.run)
   }
 
-  explicit(trigger: Trigger): boolean {
+  explicit(trigger: Trigger): ExplicitJobOutcome | undefined {
+    if (!trigger.human || !trigger.addressed) return
     const text = standaloneText(trigger)
-    if (!text || this.host.signal.aborted) return false
-    const cpca = cpcaIntent(trigger)
+    if (!text) return
     const record: TaskDecisionRecord = { startedAt: new Date().toISOString(), decisionId: '', attempts: [] }
+    const cpca = cpcaIntent(trigger)
     if (cpca) {
-      return this.dispatch(trigger, CPCA_JOB, cpca.params && { job: CPCA_JOB, params: cpca.params }, record)
+      const request: ExplicitJobRequest = { jobId: CPCA_JOB, params: cpca.params ?? {} }
+      return this.dispatch(trigger, request, cpca.params && { job: CPCA_JOB, params: cpca.params }, record,
+        cpca.params ? 'passed' : 'missing')
     }
-    const command = /^(?:\/job|run)\s+([\w-]+)(.*)$/is.exec(text)
-    const id = command?.[1]?.toLowerCase()
-    if (id && isQuery(id)) return this.dispatch(trigger, id, explicitQuery(id, command?.[2]?.trim() ?? ''), record)
-    const job = command?.[1]?.toLowerCase() as BusinessJobId | undefined
-    if (!job || !Object.hasOwn(BUSINESS_JOBS, job)) return false
-    return this.dispatch(trigger, job, command?.[2]?.trim() ? undefined : { job }, record)
+    const parsed = parseExplicitJob(text)
+    if (parsed.status === 'not_explicit') return
+    if (parsed.status === 'error') {
+      const request = { jobId: parsed.jobId ?? 'unknown', params: {} }
+      return this.terminal(trigger, request,
+        'clarify', parsed.code, parsed.reason, record, 'missing', 'not_checked')
+    }
+    const request = parsed.request
+    const id = request.jobId
+    if (isQuery(id)) {
+      const checked = querySchemas[id].safeParse(request.params)
+      if (!checked.success) {
+        const fields = missingQueryParameters(id, request.params)
+        const clarify = fields.length > 0
+        const reason = clarify
+          ? `请补充必填参数：${fields.join('、')}。`
+          : `参数不符合「${id}」的 Schema：${checked.error.issues[0]?.message ?? '参数无效'}。`
+        return this.terminal(trigger, request, clarify ? 'clarify' : 'reject',
+          clarify ? 'required_parameters_missing' : 'schema_validation_failed', reason, record,
+          clarify ? 'missing' : 'failed', 'not_checked')
+      }
+      if (request.instruction && (id !== 'launch-lock-summary' || !supportedLaunchInstruction(request.instruction))) {
+        return this.terminal(trigger, request, 'clarify', 'unsupported_instruction',
+          `附加说明超出现有「${id}」Job 的固定口径，请移除或改为该 Job Schema 支持的参数。`,
+          record, 'passed', 'not_checked')
+      }
+      return this.dispatch(trigger, { ...request, params: checked.data }, { job: id, params: checked.data } as QueryCommand, record, 'passed')
+    }
+    if (id === CPCA_JOB) {
+      return this.terminal(trigger, request, 'clarify', 'parameters_need_confirmation',
+        '请使用该 Job 支持的 mode/date/url 等参数格式，并确认要预检还是更新。', record, 'missing', 'not_checked')
+    }
+    if (!Object.hasOwn(BUSINESS_JOBS, id)) {
+      return this.terminal(trigger, request, 'reject', 'job_not_registered',
+        `未注册 Job「${id}」，未执行。`, record, 'not_applicable', 'not_checked')
+    }
+    if (Object.keys(request.params).length) {
+      return this.terminal(trigger, request, 'clarify', 'unexpected_parameters',
+        `「${id}」不接收 JSON 参数，请确认是否仅执行该 Job。`, record, 'failed', 'not_checked')
+    }
+    const job = id as BusinessJobId
+    if (request.instruction) {
+      return this.terminal(trigger, request, 'clarify', 'unsupported_instruction',
+        `「${id}」不接受额外业务说明，请只提交该 Job 命令。`, record, 'not_applicable', 'not_checked')
+    }
+    if (BUSINESS_JOBS[job].approval !== 'none') {
+      return this.terminal(trigger, request, 'reject', 'approval_required',
+        `「${id}」当前需要审批，未执行。`, record, 'not_applicable', 'passed')
+    }
+    return this.dispatch(trigger, request, { job }, record, 'not_applicable')
   }
 
   selected(trigger: Trigger, text: string, job: RegisteredJob, record: TaskDecisionRecord): boolean {
     if (job === CPCA_JOB) {
       const { params } = cpcaNaturalParams(text)
-      return this.dispatch(trigger, job, params && { job, params }, record)
+      this.dispatch(trigger, { jobId: job, params: params ?? {} }, params && { job, params }, record, params ? 'passed' : 'missing')
+      return true
     }
     if (isQuery(job)) {
       const command = naturalQuery(job, text, businessRoot())
-      return !!command && this.dispatch(trigger, job, command, record)
+      if (!command) return false
+      this.dispatch(trigger, { jobId: job, params: command.params }, command, record, 'passed')
+      return true
     }
-    return refreshIntent(job, text) && this.dispatch(trigger, job, { job }, record)
+    if (!refreshIntent(job, text)) return false
+    this.dispatch(trigger, { jobId: job, params: {} }, { job }, record, 'not_applicable')
+    return true
   }
 
-  private dispatch(trigger: Trigger, job: RegisteredJob, command: EffectPayloads['businessJob'] | undefined, record: TaskDecisionRecord): boolean {
+  private dispatch(trigger: Trigger, request: ExplicitJobRequest, command: EffectPayloads['businessJob'] | undefined,
+    record: TaskDecisionRecord, schemaStatus: 'passed' | 'missing' | 'failed' | 'not_applicable'): ExplicitJobOutcome {
+    const job = request.jobId as RegisteredJob
     const { store, engine, effects } = this.host
-    store.atomic(() => {
-      const authorized = this.authorized(trigger) && (job === CPCA_JOB || isQuery(job) || BUSINESS_JOBS[job].approval === 'none')
-      const outcome = !authorized ? 'refused' : command ? 'queued' : 'clarification'
-      const decision = engine.decide(trigger.id, { kind: 'ignore', evalId: record.decisionId || undefined,
-        reason: outcome === 'queued' ? '已转交已注册 Business Job' : outcome === 'clarification' ? 'Business Job 参数需要澄清' : 'Business Job 请求被拒绝',
-        audit: { businessJob: job, ...(outcome === 'queued' && { path: 'fast' }), outcome } })
-      // A re-evaluation after a concurrent policy change is authoritative.
-      if (decision.kind !== 'ignore' || decision.strength !== 'explicit' || decision.audit?.businessJob !== job) return
-      const entry = KV.taskPlans.route(trigger.id)
-      const previous = store.get(entry)
-      if (previous && 'attempts' in previous && previous.outcome && previous.path === 'fast') return
-      const at = new Date().toISOString()
-      store.set(entry, { ...record, decisionId: decision.id, decidedAt: at, outcome, job,
-        ...(outcome === 'queued' && { path: 'fast' }) })
-      if (authorized && command) effects.enqueue('businessJob', trigger.id, command)
-      else if (authorized) this.reply(trigger, job, job === CPCA_JOB
+    if (this.host.signal.aborted) return this.terminal(trigger, request, 'reject', 'handler_unavailable',
+      '宿主正在关闭，未执行该 Job。', record, schemaStatus, 'not_checked')
+    const authorized = this.authorized(trigger) && (job === CPCA_JOB || isQuery(job) || BUSINESS_JOBS[job as BusinessJobId]?.approval === 'none')
+    const handlerAvailable = effects.hasHandler('businessJob', this.effectHandler) &&
+      (!isQuery(job) || (this.host.queries instanceof ServiceQueries && typeof this.host.queries.run === 'function'))
+    if (!authorized) return this.terminal(trigger, request, 'reject', 'authorization_denied',
+      '当前发送者或接收范围无权执行该 Job。', record, schemaStatus, 'denied')
+    if (!handlerAvailable) return this.terminal(trigger, request, 'reject', 'handler_unavailable',
+      '宿主 Job Handler 不可用，未创建 Worker，也未执行该请求。', record, schemaStatus, 'passed')
+    if (!command) return this.terminal(trigger, request, 'clarify', 'required_parameters_missing',
+      job === CPCA_JOB
         ? '请确认要更新 CPCA 数据还是预检现有简报。按文章更新时，请附上一个 HTTPS 公众号原文链接。更新仅支持最新期；绘图和发布属于独立流程。'
         : isQuery(job) ? `请使用 /job ${job} 后接有效的 Service V1 JSON 对象。`
-          : `请确认只刷新「${BUSINESS_JOBS[job].label}」，或发送 /job ${job}。`)
-    })
-    return true
+          : `请确认只刷新「${BUSINESS_JOBS[job as BusinessJobId]?.label ?? job}」，或发送 /job ${job}。`,
+      record, 'missing', 'passed')
+    let queued = false
+    try {
+      store.atomic(() => {
+        const decision = engine.decide(trigger.id, { kind: 'ignore', evalId: record.decisionId || undefined,
+          reason: '已转交已注册 Business Job', audit: { businessJob: job, path: 'fast', outcome: 'queued' } })
+        // A re-evaluation after a concurrent policy change is authoritative.
+        if (decision.kind !== 'ignore' || decision.strength !== 'explicit' || decision.audit?.businessJob !== job) return
+        const entry = KV.taskPlans.route(trigger.id)
+        const previous = store.get(entry)
+        if (previous && 'attempts' in previous && previous.outcome && previous.path === 'fast') return
+        const at = new Date().toISOString()
+        store.set(entry, { ...record, decisionId: decision.id, decidedAt: at, outcome: 'queued', job, path: 'fast',
+          explicitJob: { request_type: 'explicit_job', job_id: job, normalization_status: 'success', parser_status: 'success',
+            schema_status: schemaStatus, authorization_status: 'passed', route: 'business_job',
+            handler: isQuery(job) ? 'ServiceQueries.run' : 'BusinessJobRoute.run', worker_created: false, execution_status: 'queued' } })
+        effects.enqueue('businessJob', trigger.id, command)
+        queued = true
+      })
+    } catch {
+      return this.terminal(trigger, request, 'reject', 'authorization_denied',
+        '请求未能通过当前策略复核，未执行。', record, schemaStatus, 'denied')
+    }
+    if (!queued) return this.terminal(trigger, request, 'reject', 'authorization_denied',
+      '请求未能通过当前策略复核，未执行。', record, schemaStatus, 'denied')
+    return { status: 'execute', request }
+  }
+
+  private terminal(trigger: Trigger, request: ExplicitJobRequest, status: 'clarify' | 'reject', code: string,
+    reason: string, record: TaskDecisionRecord, schemaStatus: 'passed' | 'missing' | 'failed' | 'not_applicable',
+    authorizationStatus: 'passed' | 'denied' | 'not_checked'): ExplicitJobOutcome {
+    const job = request.jobId
+    const authorized = this.authorized(trigger)
+    const handler = isQuery(job) ? 'ServiceQueries.run' : Object.hasOwn(BUSINESS_JOBS, job) || job === CPCA_JOB ? 'BusinessJobRoute.run' : null
+    const route = status === 'clarify' ? 'clarify' : 'reject'
+    const outcome = status === 'clarify' ? 'clarification' : 'refused'
+    const entry = KV.taskPlans.route(trigger.id)
+    const save = (decisionId = '') => this.host.store.set(entry, { ...record, decisionId, decidedAt: new Date().toISOString(),
+      outcome, ...(isQuery(job) || Object.hasOwn(BUSINESS_JOBS, job) || job === CPCA_JOB ? { job: job as RegisteredJob } : {}),
+      explicitJob: { request_type: 'explicit_job', job_id: job, normalization_status: 'success',
+        parser_status: ['json_parse_failed', 'multiple_commands', 'ambiguous_parameters', 'job_id_missing'].includes(code) ? 'failed' : 'success',
+        schema_status: schemaStatus, authorization_status: authorizationStatus === 'not_checked' ? authorized ? 'passed' : 'denied' : authorizationStatus,
+        route, handler, worker_created: false, execution_status: 'not_started', reason: code } })
+    if (authorized) {
+      this.host.store.atomic(() => {
+        try {
+          const decision = this.host.engine.decide(trigger.id, { kind: 'ignore', evalId: record.decisionId || undefined,
+            reason, audit: { businessJob: job, outcome, code } })
+          save(decision.id)
+        } catch {
+          save()
+        }
+      })
+    } else save()
+    this.reply(trigger, job as RegisteredJob, reason)
+    return { status, reason }
   }
 
   private async run(command: EffectPayloads['businessJob'], id: string): Promise<void> {
@@ -115,7 +261,9 @@ export class BusinessJobRoute {
     if (!this.authorized(trigger)) {
       const record = store.get(entry)
       if (record && 'attempts' in record && !record.completedAt) {
-        store.set(entry, { ...record, outcome: 'refused', completedAt: new Date().toISOString() })
+        store.set(entry, { ...record, outcome: 'refused', completedAt: new Date().toISOString(),
+          ...(record.explicitJob ? { explicitJob: { ...record.explicitJob, route: 'reject', authorization_status: 'denied',
+            execution_status: 'not_started', reason: 'authorization_denied' } } : {}) })
       }
       return
     }
@@ -153,7 +301,9 @@ export class BusinessJobRoute {
     store.atomic(() => {
       const record = store.get(entry)
       const result = record && 'attempts' in record ? {
-        ...record, completedAt: record.completedAt ?? completedAt ?? new Date().toISOString(), jobResult: { runId, status, ...(timingMs && { timingMs }) },
+        ...record, completedAt: record.completedAt ?? completedAt ?? new Date().toISOString(),
+        jobResult: { runId, status, ...(timingMs && { timingMs }) },
+        ...(record.explicitJob ? { explicitJob: { ...record.explicitJob, execution_status: outcomeStatus(status) } } : {}),
       } : undefined
       if (result) store.set(entry, result)
       this.reply(trigger, job, `${message}\n运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`, true)

@@ -51,6 +51,20 @@ export interface TaskDecisionRecord {
   completedAt?: string
   deliveredAt?: string
   jobResult?: { runId: string; status: string; timingMs?: { prepare: number; query: number } }
+  explicitJob?: {
+    request_type: 'explicit_job'
+    job_id: string
+    normalization_status: 'success' | 'message_body_missing'
+    parser_status: 'success' | 'failed'
+    schema_status: 'passed' | 'missing' | 'failed' | 'not_applicable'
+    authorization_status: 'passed' | 'denied' | 'not_checked'
+    route: 'business_job' | 'clarify' | 'reject'
+    handler: 'ServiceQueries.run' | 'BusinessJobRoute.run' | null
+    worker_created: false
+    execution_status: 'queued' | 'success' | 'partial_success' | 'failed' | 'not_started'
+    reason?: string
+    instruction?: string
+  }
   native?: { provider: string; model: string; effort?: string }
 }
 export type TaskPlanRecord = TaskDecisionRecord | LegacyTaskPlanRecord

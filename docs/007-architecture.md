@@ -323,6 +323,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/service-query-params.ts`, `service-queries.ts` | Read-only Service V1 request mapping, copy snapshot binding, run deduplication, receipt verification and fixed replies |
 | `src/app/managed-projects.ts` | Host-side production checkout registry and CPCA Capability grants |
 | `src/app/cpca-intent.ts`, `business-job-route.ts` | Local parameter validation and allowlist-authorized dispatch through the durable queue |
+| `src/app/explicit-job.ts` | Structured parsing of one author-written `/job` or legacy `run` command, its JSON parameters and trailing instruction |
 | `src/app/cpca-capabilities.ts` | Offline v1 receipt validation and byte-level Knbase to Data handoff |
 | `src/app/cpca-briefing.ts`, `cpca-cli.ts` | Cross-project CPCA runner, audit and review handling, and explicit operator CLI |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
@@ -424,6 +425,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |
 | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
+| `tests/feishu-explicit-body.spec.ts` | Feishu author-body extraction, attachment isolation and quoted/forwarded command rejection |
+| `tests/explicit-job.spec.ts` | Structured explicit Job command parsing, JSON boundaries, and ambiguous input |
+| `tests/service-query-receipt.spec.ts` | Synthetic Service Receipt validation and partial-success result rendering without production data |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |

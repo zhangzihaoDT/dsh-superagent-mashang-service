@@ -6,6 +6,7 @@ import { ServiceQueries } from '../src/app/service-queries.ts'
 import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
 import { cpcaNaturalParams } from '../src/app/cpca-intent.ts'
 import { BusinessJobs } from '../src/app/business-jobs.ts'
+import { BusinessJobRoute } from '../src/app/business-job-route.ts'
 import { GO_USAGE_ENDPOINT, LUNA_DECISION, SYSTEM_ONE_ENDPOINT } from '../src/app/luna-decision.ts'
 import { routeChoices, type RouteChoice } from '../src/app/task-plans.ts'
 import { key } from '../src/core/index.ts'
@@ -151,6 +152,150 @@ describe('unified decision paths', () => {
 })
 
 describe('Fast Path service queries', () => {
+  it('routes the redacted 2026-12-03 Feishu work order once through the host handler', async () => {
+    const { host } = await fixture('native')
+    const handler = vi.spyOn(BusinessJobRoute.prototype as unknown as { run: (...args: never[]) => Promise<void> }, 'run')
+    const accept = vi.spyOn(host.tools.get(host.runtime.masterId)!.get('orchestrator_route')!, 'execute')
+    const bash = vi.spyOn(host.subprocess, 'spawn')
+    bash.mockClear()
+    const body = `request_id: WO-20261203-001
+
+请执行单个只读 Job：
+
+/job launch-lock-summary
+{"generation":"LS9"}
+
+口径：上市以来累计锁单。`
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({
+      runId: 'query-run', status: 'partial_success', message: 'LS9 上市累计锁单 · 已验证 Receipt',
+    })
+    try {
+      const trigger = feishu('work-order-20261203', body, {
+        msg_type: 'post',
+        mentions: [{ id: 'ou_bot', key: '<at user_id="ou_bot"></at>', name: 'LLM-chatbot' }],
+        content: body,
+      })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+
+      expect(query).toHaveBeenCalledExactlyOnceWith(
+        { job: 'launch-lock-summary', params: { generation: 'LS9' } }, trigger.id, expect.any(AbortSignal),
+      )
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({
+        path: 'fast', job: 'launch-lock-summary', jobResult: { status: 'partial_success' },
+        explicitJob: { request_type: 'explicit_job', job_id: 'launch-lock-summary', normalization_status: 'success',
+          parser_status: 'success', schema_status: 'passed', authorization_status: 'passed', route: 'business_job',
+          handler: 'ServiceQueries.run', worker_created: false, execution_status: 'partial_success' },
+      })
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.candidates()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+      expect(host.stream).not.toHaveBeenCalled()
+      expect(accept).not.toHaveBeenCalled()
+      expect(bash).not.toHaveBeenCalled()
+      expect(host.runtime.store.receipts.get(key('launch-lock-summary', trigger.id))).toMatchObject({
+        status: 'sent', triggerId: trigger.id, text: expect.stringContaining('LS9 上市累计锁单 · 已验证 Receipt'),
+      })
+    } finally { await host.stop() }
+  })
+
+  it('does not execute a Job mentioned only by attachment content', async () => {
+    const { host } = await fixture('native')
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({
+      runId: 'must-not-run', status: 'success', message: 'unexpected',
+    })
+    try {
+      const trigger = feishu('attachment-only-command', '/job launch-lock-summary\n{"generation":"LS9"}', {
+        msg_type: 'image', mentions: [{ id: 'ou_bot' }],
+      })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(query).not.toHaveBeenCalled()
+      expect(trigger.text).toBe('')
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.deliveries.mock.calls.map(([delivery]) => delivery.text).join('\n')).not.toContain('/job launch-lock-summary')
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+    } finally { await host.stop() }
+  })
+
+  it('consumes explicit Job errors as clarify or reject outcomes without exposing them to a Worker', async () => {
+    const { host } = await fixture('native')
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({
+      runId: 'must-not-run', status: 'success', message: 'unexpected',
+    })
+    vi.spyOn(host.runtime.effects, 'hasHandler').mockReturnValue(false)
+    try {
+      const request = (id: string, text: string, sender = 'ou_alice') =>
+        feishu(id, text, { sender_id: sender, sender_type: 'user' })
+      const unknown = request('explicit-unknown', '/job not-registered')
+      const bare = request('explicit-bare-command', '/job')
+      const missing = request('explicit-missing', '/job launch-lock-summary')
+      const conditionalMissing = request('explicit-conditional-missing',
+        '/job order-config-mix\n{"generation":"LS9","dimension":"seat_count","time_window":"range"}')
+      const invalid = request('explicit-invalid-schema', '/job launch-lock-summary\n{"generation":42}')
+      const unsupported = request('explicit-unsupported-instruction',
+        '/job launch-lock-summary\n{"generation":"LS9"}\n口径：按月拆分。')
+      const denied = request('explicit-denied', '/job launch-lock-summary\n{"generation":"LS9"}', 'ou_not_listed')
+      const unavailable = request('explicit-handler-unavailable', '/job launch-lock-summary\n{"generation":"LS9"}')
+      for (const trigger of [unknown, bare, missing, conditionalMissing, invalid, unsupported, denied, unavailable]) host.runtime.receive(trigger)
+      await host.runtime.idle()
+
+      expect(host.runtime.store.get(KV.taskPlans.route(unknown.id))).toMatchObject({
+        outcome: 'refused', explicitJob: { route: 'reject', reason: 'job_not_registered', worker_created: false },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(bare.id))).toMatchObject({
+        outcome: 'clarification', explicitJob: { route: 'clarify', reason: 'job_id_missing' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(missing.id))).toMatchObject({
+        outcome: 'clarification', explicitJob: { route: 'clarify', reason: 'required_parameters_missing' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(conditionalMissing.id))).toMatchObject({
+        outcome: 'clarification', explicitJob: { route: 'clarify', reason: 'required_parameters_missing' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(invalid.id))).toMatchObject({
+        outcome: 'refused', explicitJob: { route: 'reject', reason: 'schema_validation_failed' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(unsupported.id))).toMatchObject({
+        outcome: 'clarification', explicitJob: { route: 'clarify', reason: 'unsupported_instruction' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(denied.id))).toMatchObject({
+        outcome: 'refused', explicitJob: { route: 'reject', reason: 'authorization_denied', authorization_status: 'denied' },
+      })
+      expect(host.runtime.store.get(KV.taskPlans.route(unavailable.id))).toMatchObject({
+        outcome: 'refused', explicitJob: { route: 'reject', reason: 'handler_unavailable' },
+      })
+      expect(query).not.toHaveBeenCalled()
+      expect(host.candidates()).toEqual([])
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+      await expect(host.route({ kind: 'accept', trigger_id: unknown.id, title: 'accidental accept',
+        worktree_name: 'explicit-job-guard', acknowledgement: '不应创建 Worker。' }))
+        .rejects.toThrow('explicit Job request')
+      expect(host.runtime.store.tickets.list()).toEqual([])
+    } finally { await host.stop() }
+  })
+
+  it('records an unexpected host-handler failure and never retries it through a Worker', async () => {
+    const { host } = await fixture('native')
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockRejectedValue(new Error('private service detail'))
+    try {
+      const trigger = feishu('explicit-handler-failure', '/job launch-lock-summary\n{"generation":"LS9"}')
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(query).toHaveBeenCalledOnce()
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({
+        outcome: 'refused',
+        explicitJob: { route: 'reject', handler: 'ServiceQueries.run', worker_created: false,
+          execution_status: 'failed', reason: 'execution_failed' },
+      })
+      expect(JSON.stringify(host.runtime.store.get(KV.taskPlans.route(trigger.id)))).not.toContain('private service detail')
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.candidates()).toEqual([])
+      expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])
+    } finally { await host.stop() }
+  })
+
   it.each([
     { job: 'order-config-mix', request: '查询LS8增程近 30 日用户车锁单订单里面五六座比例', fallback: undefined,
       params: { generation: 'LS8', dimension: 'seat_count', metric: 'locked_orders', time_window: 'last_30_days', order_type: '用户车', power_type: '增程' } },

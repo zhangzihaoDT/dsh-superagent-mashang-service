@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
-import { cpcaIntent } from '../src/app/cpca-intent.ts'
+import { cpcaIntent, standaloneText } from '../src/app/cpca-intent.ts'
 import { CPCA_EXPORT, CPCA_INGEST, CPCA_POSTER, CPCA_REFRESH, CPCA_STANDARD, KNBASE_RESOLVE, managedProjects } from '../src/app/managed-projects.ts'
 import { feishu, startRuntime } from './fixtures/host.ts'
 import { feishuTrigger } from '../src/sources/feishu-trigger.ts'
@@ -479,7 +479,7 @@ it('dispatches explicit job commands without delivering them to an Agent, includ
     expect(h.candidates()).toEqual([])
     expect(h.relays(existing.sessionId)).toEqual([])
     expect(h.runtime.store.tickets.list()).toHaveLength(1)
-    expect(cpcaIntent({ ...natural, meta: { attachment: true } })).toBeUndefined()
+    expect(standaloneText({ ...natural, meta: { attachment: true } })).toBe('请生成全国乘用车市场零售简报')
     expect(cpcaIntent({ ...natural, text: '> 请生成全国乘用车市场零售简报' })).toBeUndefined()
   } finally { await h.stop() }
 })

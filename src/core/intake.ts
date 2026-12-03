@@ -29,9 +29,10 @@ export class Intake extends EnginePart {
     }
     this.repo.triggers.save(trigger)
     if (this.options.routeExplicit && trigger.human && trigger.addressed) {
-      const primary = this.thread(trigger.threads[0]!)
-      const gate = this.policy().gate(trigger, primary, this.ticketsOnThread(primary))
-      if (gate.admissible && gate.strength === 'explicit' && this.options.routeExplicit(trigger)) {
+      const explicit = this.options.routeExplicit(trigger)
+      if (explicit) {
+        const disposition = this.repo.triggers.disposition(trigger.id) ?? { fanout: [], at }
+        this.repo.triggers.saveDisposition(trigger.id, { ...disposition, fanout: [], at })
         this.emit('trigger.received', { triggerId: trigger.id, threads: trigger.threads.map(threadKey) })
         return 'stored'
       }

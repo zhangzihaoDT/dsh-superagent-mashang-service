@@ -34,10 +34,11 @@ export type CpcaParams = z.output<typeof CpcaParamsSchema>
 
 /** Match complete commands from addressed humans. Never interpret quoted or attached material as an instruction. */
 export const requestText = (trigger: Trigger) =>
-  (typeof trigger.meta.taskDirectiveText === 'string' ? trigger.meta.taskDirectiveText : trigger.text).trim()
+  (typeof trigger.meta.taskDirectiveText === 'string' ? trigger.meta.taskDirectiveText
+    : typeof trigger.meta.authorText === 'string' ? trigger.meta.authorText : trigger.text).trim()
 
 export function standaloneText(trigger: Trigger): string | undefined {
-  if (!trigger.human || !trigger.addressed || trigger.meta.forwarded || trigger.meta.attachment) return
+  if (!trigger.human || !trigger.addressed || trigger.meta.forwarded) return
   const text = requestText(trigger)
   return text && !/^[>＞]/.test(text) ? text : undefined
 }
