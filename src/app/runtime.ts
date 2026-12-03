@@ -51,6 +51,7 @@ import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 import { ServiceQueries } from './service-queries.ts'
 import { BusinessJobs, businessRoot } from './business-jobs.ts'
 import { CpcaBriefing } from './cpca-briefing.ts'
+import { runtimeCapabilities, type PluginRuntimeIdentity } from './runtime-capabilities.ts'
 import { BusinessJobRoute } from './business-job-route.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
@@ -73,6 +74,7 @@ export class Runtime extends Service implements SourceHost {
   readonly settings: Settings
   readonly executor: DshExecutor
   readonly businessJobs: BusinessJobs
+  private readonly jobRoute: BusinessJobRoute
   readonly assessor: MasterAssessor
   readonly outbox: Outbox
   readonly engine: Engine
@@ -91,7 +93,7 @@ export class Runtime extends Service implements SourceHost {
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
-  constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
+  constructor(ctx: Context, readonly machine: Machine, restart: () => void, private readonly pluginIdentity?: PluginRuntimeIdentity) {
     super(ctx, 'orchestrator')
     const runtime = this
     captureGoCredential()
@@ -143,7 +145,7 @@ export class Runtime extends Service implements SourceHost {
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
-      const jobs = new BusinessJobRoute({ store, get engine() { return runtime.engine }, effects, cpca, service: this.businessJobs,
+      const jobs = this.jobRoute = new BusinessJobRoute({ store, get engine() { return runtime.engine }, effects, cpca, service: this.businessJobs,
         queries: new ServiceQueries(machine.stateDir, businessRoot),
         send: message => this.outbox.send(message), paused: () => this.paused(), signal: this.lifetime,
         listened: trigger => sources.scope(trigger).listened })
@@ -260,6 +262,7 @@ export class Runtime extends Service implements SourceHost {
     const runtime = this
     const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+      runtimeCapabilities: () => runtimeCapabilities(this.pluginIdentity, this.jobRoute.capabilities()),
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),

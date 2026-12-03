@@ -44,10 +44,10 @@ export const querySchemas = { 'order-config-mix': mix, 'launch-lock-summary': la
 
 export function queryCommand(job: ServiceQueryId, input: unknown): QueryCommand | undefined {
   if (job === 'order-config-mix') {
-    const result = mix.safeParse(input)
+    const result = querySchemas[job].safeParse(input)
     if (result.success) return { job, params: result.data }
   } else {
-    const result = launch.safeParse(input)
+    const result = querySchemas[job].safeParse(input)
     if (result.success) return { job, params: result.data }
   }
 }

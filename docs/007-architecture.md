@@ -319,6 +319,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/index.ts` | The core's exports |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/business-jobs.ts`, `refresh-receipt.ts` | Production refresh registry, authorization by Source and write scope, stable run ID, detached execution, Service status recovery, and V1/V2 receipt delivery |
+| `src/app/runtime-capabilities.ts` | Read-only management diagnostics for plugin identity and the live query dispatcher |
 | `src/app/service-query-params.ts`, `service-queries.ts` | Read-only Service V1 request mapping, copy snapshot binding, run deduplication, receipt verification and fixed replies |
 | `src/app/managed-projects.ts` | Host-side production checkout registry and CPCA Capability grants |
 | `src/app/cpca-intent.ts`, `business-job-route.ts` | Local parameter validation and allowlist-authorized dispatch through the durable queue |

@@ -1,9 +1,14 @@
 /** Main plugin entry: mounts the Runtime and provides its restart callback for deployment account changes. */
+import { fileURLToPath } from 'node:url'
+import manifest from '../package.json' with { type: 'json' }
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-settings'
 import { installSkillRouting } from './app/skill-routing.ts'
 import { Runtime } from './app/runtime.ts'
 import { Config, machineOf, type DeploymentConfig } from './deployment.ts'
+
+const entryUrl = new URL(import.meta.url)
+const pluginIdentity = { version: manifest.version, entry: entryUrl.protocol === 'file:' ? fileURLToPath(entryUrl) : null, evaluatedAt: new Date().toISOString() }
 
 export const name = 'dsh-superagent'
 export const inject = ['agents', 'sessionController', 'sessionPersistence', 'workspaceRegistry', 'permissionPresets', 'tools', 'systemPrompt', 'skills', 'webServer', 'connection', 'llm', 'subprocess']
@@ -20,7 +25,7 @@ export async function apply(ctx: Context, config: DeploymentConfig): Promise<voi
   const restart = (): void => {
     ctx.fiber.restart().then(() => { ctx.get('settings')?.describe() }).catch((error: unknown) => { ctx.logger.error('dsh-superagent restart failed: %s', String(error)) })
   }
-  const runtime = new Runtime(ctx, machine, restart)
+  const runtime = new Runtime(ctx, machine, restart, pluginIdentity)
   ctx.effect(() => async () => { await runtime.stop() })
   await runtime.ready
   ctx.logger.info(runtime.configured() ? 'dsh-superagent ready; the Superagent sidebar entry opens the management panel' : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ''}`)

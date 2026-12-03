@@ -7,6 +7,10 @@ import type { HttpHost } from '../src/app/http.ts'
 import type { Api } from '../src/app/api.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
+import { queryCapabilities, runtimeCapabilities } from '../src/app/runtime-capabilities.ts'
+import { querySchemas, SERVICE_QUERY_IDS } from '../src/app/service-query-params.ts'
+import { ServiceQueries } from '../src/app/service-queries.ts'
+import { startRuntime } from './fixtures/host.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
@@ -30,6 +34,7 @@ function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.
 
 const operations = {
   'GET state': 'state',
+  'GET admin/runtime/capabilities': 'admin/runtime/capabilities',
   'GET overview': 'overview',
   'GET search': 'search?q=synthetic',
   'GET sources': 'sources',
@@ -172,4 +177,67 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
   expect(await call('PUT', 'settings/executor', { value, revision: 0 })).toEqual({ status: 400,
     body: { error: `Request exceeds ${128 * 1024} bytes` } })
   expect(saves).toEqual([])
+})
+
+it('reports missing registrations, differing schema objects and unbound handlers separately', () => {
+  const altered = z.strictObject({ generation: z.string() })
+  const [mix, launch] = queryCapabilities(['order-config-mix'], { 'order-config-mix': altered }, false)
+  expect(mix).toMatchObject({
+    registered: true,
+    schema: { matchesDispatcherContract: false, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    handler: null, unavailable_reason: { handler: 'handler_not_bound' },
+  })
+  expect(launch).toMatchObject({
+    registered: false, schema: null, handler: null,
+    unavailable_reason: { schema: 'job_not_registered', handler: 'job_not_registered' },
+  })
+  expect(mix?.schema?.sha256).not.toBe(queryCapabilities(SERVICE_QUERY_IDS, querySchemas, true)[0]?.schema?.sha256)
+  expect(queryCapabilities(SERVICE_QUERY_IDS, {}, true)[0]).toMatchObject({
+    registered: true, schema: null, unavailable_reason: { schema: 'schema_unavailable' },
+  })
+})
+
+it('returns only the plugin metadata available to the running module', async () => {
+  const identity = { version: '0.2.0', entry: '/fixture/lib/index.js', evaluatedAt: '2026-12-03T02:00:00.000Z' }
+  const call = serve({ ready: Promise.resolve(),
+    runtimeCapabilities: () => runtimeCapabilities(identity, queryCapabilities(SERVICE_QUERY_IDS, querySchemas, true)),
+  }, '127.0.0.1', panelAuth)
+  const path = 'admin/runtime/capabilities'
+  expect(await call('GET', path, undefined, { cookie: 'fixture=valid' })).toMatchObject({
+    status: 200, body: { pid: process.pid, plugin: { ...identity, loadSha256: null },
+      unavailable_reason: { loadSha256: 'host_does_not_attest_loaded_module_bytes' } },
+  })
+  expect(await call('POST', path, undefined, { cookie: 'fixture=valid' })).toMatchObject({ status: 404 })
+})
+
+it('reads both live dispatcher bindings without calling a runner or writing business execution records', async () => {
+  const host = await startRuntime()
+  const run = vi.spyOn(ServiceQueries.prototype, 'run').mockImplementation(async () => { throw new Error('Unexpected live query') })
+  try {
+    await host.runtime.idle()
+    const { db } = host.runtime.store
+    const records = () => ({
+      plans: db.prepare("SELECT key, value FROM kv WHERE key LIKE 'task-plan:%' OR key LIKE 'task-execution:%' ORDER BY key").all(),
+      effects: db.prepare("SELECT key, value FROM effect WHERE kind = 'businessJob' ORDER BY key").all(),
+    })
+    const before = records()
+    expect(await host.api('GET', 'admin/runtime/capabilities')).toMatchObject({
+      status: 200, body: {
+        plugin: { version: null, entry: null, loadSha256: null },
+        jobs: SERVICE_QUERY_IDS.map(job => ({
+          job, registered: true, schema: { matchesDispatcherContract: true, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+          handler: { effect: 'businessJob', target: 'ServiceQueries.run' },
+        })),
+      },
+    })
+    const binding = vi.spyOn(host.runtime.effects, 'hasHandler').mockReturnValue(false)
+    expect(await host.api('GET', 'admin/runtime/capabilities')).toMatchObject({
+      status: 200, body: { jobs: SERVICE_QUERY_IDS.map(job => ({
+        job, registered: true, handler: null, unavailable_reason: { handler: 'handler_not_bound' },
+      })) },
+    })
+    expect(binding).toHaveBeenCalledWith('businessJob', expect.any(Function))
+    expect(run).not.toHaveBeenCalled()
+    expect(records()).toEqual(before)
+  } finally { await host.stop() }
 })

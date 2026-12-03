@@ -79,6 +79,9 @@ export class Effects {
     this.report(kind)
     this.kick()
   }
+  hasHandler<K extends EffectKind>(kind: K, run: Handler<K>['run']): boolean {
+    return Object.is(this.handlers.get(kind)?.run, run)
+  }
   pending(kind: EffectKind, key?: string): boolean {
     return key === undefined ? !!this.store.db.prepare('SELECT 1 FROM effect WHERE kind = ? LIMIT 1').get(kind) : !!this.store.db.prepare('SELECT 1 FROM effect WHERE kind = ? AND key = ?').get(kind, key)
   }

@@ -1,3 +1,4 @@
+import { queryCapabilities, runtimeCapabilities } from '../../src/app/runtime-capabilities.ts'
 /**
  * Typed fake management API server for panel tests. Implements every route in `src/app/api.ts` and records any
  * undeclared query parameter or body mismatch in `server.misuse`, which `usePanelServer` asserts is empty after each test.
@@ -291,6 +292,7 @@ const ticketOf = (id: string) =>
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
 
 const ROUTES: { [K in keyof Api]: Route<K> } = {
+  'GET admin/runtime/capabilities': { answer: () => runtimeCapabilities(undefined, queryCapabilities([], {}, false)) },
   'GET state': { answer: stateView },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {

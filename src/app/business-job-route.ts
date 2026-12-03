@@ -6,8 +6,9 @@ import type { CpcaBriefing } from './cpca-briefing.ts'
 import { cpcaIntent, cpcaNaturalParams, standaloneText } from './cpca-intent.ts'
 import { Later, type EffectPayloads, type Effects } from './effects.ts'
 import { CPCA_INGEST, CPCA_JOB, CPCA_JOB_SPEC, CPCA_REFRESH } from './managed-projects.ts'
-import type { ServiceQueries } from './service-queries.ts'
-import { explicitQuery, naturalQuery, SERVICE_QUERY_IDS, type ServiceQueryId } from './service-query-params.ts'
+import { ServiceQueries } from './service-queries.ts'
+import { explicitQuery, naturalQuery, querySchemas, SERVICE_QUERY_IDS, type ServiceQueryId } from './service-query-params.ts'
+import { queryCapabilities } from './runtime-capabilities.ts'
 import type { Store } from './store.ts'
 import { routeFooter } from './task-planning.ts'
 import type { RegisteredJob, TaskDecisionRecord } from './task-plans.ts'
@@ -23,10 +24,12 @@ const statuses: Record<string, string> = {
 
 /** Validate an addressed request and dispatch through the existing, durable Job runners. */
 export class BusinessJobRoute {
+  private readonly effectHandler = (command: EffectPayloads['businessJob'], id: string) => this.run(command, id)
+
   constructor(private readonly host: {
     store: Pick<Store, 'atomic' | 'settings' | 'triggers' | 'get' | 'set'>
     engine: Pick<Engine, 'decide'>
-    effects: Pick<Effects, 'handle' | 'enqueue'>
+    effects: Pick<Effects, 'handle' | 'enqueue' | 'hasHandler'>
     cpca: Pick<CpcaBriefing, 'run'>
     service: Pick<BusinessJobs, 'executeTrigger'>
     queries: Pick<ServiceQueries, 'run'>
@@ -36,12 +39,18 @@ export class BusinessJobRoute {
     signal: AbortSignal
   }) {
     const options = { limit: () => host.paused() ? 0 : 1 }
-    host.effects.handle('businessJob', (command, id) => this.run(command, id), options)
+    host.effects.handle('businessJob', this.effectHandler, options)
     host.effects.handle('cpca', async (_payload, id) => {
       const trigger = host.store.triggers.get(id)
       const params = trigger && (cpcaIntent(trigger) ?? cpcaNaturalParams(standaloneText(trigger) ?? '')).params
       if (params) await this.run({ job: CPCA_JOB, params }, id)
     }, options)
+  }
+
+  capabilities() {
+    return queryCapabilities(SERVICE_QUERY_IDS, querySchemas,
+      this.host.effects.hasHandler('businessJob', this.effectHandler) && this.host.queries instanceof ServiceQueries &&
+      this.host.queries.run === ServiceQueries.prototype.run)
   }
 
   explicit(trigger: Trigger): boolean {
