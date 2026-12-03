@@ -4,7 +4,7 @@ import { mkdir, open, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import type { ResultTable } from '../core/index.ts'
+import type { ReplyTable, ResultTable } from '../core/index.ts'
 import { createDataPreparation } from '../../plugins/dsh-data-prep/index.js'
 import { readJson, writeJson } from './business-jobs.ts'
 import { managedProjects, projectEnvironment, verifyCapability, verifyProject } from './managed-projects.ts'
@@ -77,7 +77,7 @@ export type QueryResult = {
   message: string
   timingMs?: { prepare: number; query: number }
   receipt?: QueryReceipt
-  table?: ResultTable
+  table?: ReplyTable
   service?: ServiceVersion
   snapshotVersion?: string
   completedAt?: string
@@ -124,7 +124,7 @@ const errorLabels: Record<string, string> = {
   AMBIGUOUS_DIMENSION: '配置名称对应多个编码，请指定 config:<属性编码>',
 }
 
-function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): { message: string; table?: ResultTable } {
+function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): { message: string; table?: ReplyTable } {
   if (command.job === 'launch-lock-summary') {
     const result = launchResult.parse(receipt.result)
     const window = launchScope.parse(receipt.scope).time_window
@@ -136,14 +136,30 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
     const share = result.user_car_share === null
       ? result.cumulative_lock_count === 0 ? '不可计算（累计锁单为 0）' : '暂不展示（订单类型填充率低于 50%）'
       : pct(result.user_car_share)
-    return { message: [
-      `${result.generation} 上市累计锁单`,
-      `上市日 ${result.launch_date} · 开放时间 ${cnTime(result.launch_open_at)}${result.launch_open_source === 'launch_day_start_fallback' ? '（按上市日零点）' : '（首笔合格锁单）'}`,
+    const title = `${result.generation} 上市累计锁单`
+    const launch = `上市日 ${result.launch_date} · 开放时间 ${cnTime(result.launch_open_at)}${result.launch_open_source === 'launch_day_start_fallback' ? '（按上市日零点）' : '（首笔合格锁单）'}`
+    const retention = result.retention_basis === 'refund_approval_as_of' ? '按截至统计时点的退款审批' : '按快照退款状态'
+    const coverage = `订单类型填充 ${result.order_type_filled_count}/${result.cumulative_lock_count}`
+    const excluded = `剔除内部测试单 ${result.test_orders_excluded} 笔`
+    const cutoff = `统计截止 ${cnTime(result.lock_cutoff)} · 锁单数据截止 ${cnTime(result.lock_data_cutoff)}（北京时间）`
+    const message = [
+      title,
+      launch,
       `累计锁单 ${result.cumulative_lock_count} · 用户车 ${result.user_car_lock_count} · 用户车占比 ${share}`,
-      `留存锁单 ${result.retained_lock_count}（${result.retention_basis === 'refund_approval_as_of' ? '按截至统计时点的退款审批' : '按快照退款状态'}）`,
-      `订单类型填充 ${result.order_type_filled_count}/${result.cumulative_lock_count} · 剔除内部测试单 ${result.test_orders_excluded} 笔`,
-      `统计截止 ${cnTime(result.lock_cutoff)} · 锁单数据截止 ${cnTime(result.lock_data_cutoff)}（北京时间）`,
-    ].join('\n') }
+      `留存锁单 ${result.retained_lock_count}（${retention}）`,
+      coverage + ' · ' + excluded,
+      cutoff,
+    ].join('\n')
+    return { message, table: {
+      introduction: `**${title} ${result.cumulative_lock_count.toLocaleString('zh-CN')} 笔**`,
+      columns: ['指标', '数值'],
+      rows: [
+        ['累计锁单', [{ text: result.cumulative_lock_count.toLocaleString('zh-CN'), bold: true }, { text: ' 笔' }]],
+        ['用户车', [{ text: result.user_car_lock_count.toLocaleString('zh-CN') + ' 笔 · 占比 ' }, { text: share, bold: result.user_car_share !== null }]],
+        ['留存锁单', [{ text: result.retained_lock_count.toLocaleString('zh-CN'), bold: true }, { text: ' 笔（' + retention + '）' }]],
+      ],
+      notes: [launch, cutoff, coverage, excluded],
+    } }
   }
   const result = mixResult.parse(receipt.result)
   const mix = mixScope.parse(receipt.scope)
@@ -175,15 +191,15 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
   const notes = [
     `统计窗口 ${cnTime(window.start)} 至 ${cnTime(window.end_inclusive)} · 订单事件数据截止 ${cnTime(window.event_data_cutoff)}（北京时间）`,
     ...(result.config_file_mtime ? [`配置文件时间 ${cnTime(result.config_file_mtime)} · 匹配配置的订单事件截止 ${result.latest_matched_config_event_time ? cnTime(result.latest_matched_config_event_time) : '无匹配'}`] : []),
-  ].join('\n')
+  ]
   const message = [introduction, ...sections.flatMap(({ description, rows }) => [
     description, ...rows.map(row => `• ${row.label} ${row.count} 笔 · 全量占比 ${row.totalShare} · 已知项占比 ${row.knownShare}`),
-  ]), notes].join('\n')
-  return { message, table: { introduction, sections, notes } }
+  ]), ...notes].join('\n')
+  return { message, table: { introduction, sections, notes: notes.map(note => '- ' + note).join('\n') } }
 }
 
 export async function executeServiceQuery(root: string, snapshot: string, command: QueryCommand, signal: AbortSignal):
-Promise<{ receipt: QueryReceipt; message: string; version: string; table?: ResultTable }> {
+Promise<{ receipt: QueryReceipt; message: string; version: string; table?: ReplyTable }> {
   const argumentsChecked = queryCommand(command.job, command.params)
   if (!argumentsChecked) throw new Error('查询参数不符合 Service V1')
   const manifest = manifestSchema.parse(JSON.parse(await readFile(snapshot, 'utf8')))
@@ -225,9 +241,11 @@ Promise<{ receipt: QueryReceipt; message: string; version: string; table?: Resul
   }
   const { message, table } = render(command, receipt, scope)
   const notes = [...receipt.warnings.map(w => `提示 · ${warningLabels[w.code] ?? w.code}`),
-    `快照 ${scope.snapshot_version} · 规则 ${rules.slice(0, 12)}`].join('\n')
-  return { receipt, message: `${message}\n${notes}`, version: manifest.version,
-    ...(table && { table: { ...table, notes: `${table.notes}\n${notes}` } }) }
+    `快照 ${scope.snapshot_version} · 规则 ${rules.slice(0, 12)}`]
+  const withNotes = table && ('columns' in table
+    ? { ...table, notes: [...table.notes, ...notes] }
+    : { ...table, notes: [table.notes, ...notes.map(note => '- ' + note)].join('\n') })
+  return { receipt, message: [message, ...notes].join('\n'), version: manifest.version, ...(withNotes && { table: withNotes }) }
 }
 
 /** Claim one read-only execution per Trigger and save the verified receipt for Outbox recovery. */

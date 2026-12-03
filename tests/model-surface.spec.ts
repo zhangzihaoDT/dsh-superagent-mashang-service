@@ -35,10 +35,10 @@ interface Skill { name: string; description: string; content: string }
 
 /**
  * Maximum combined character count of system prompt and tool definitions per role.
- * The worker budget includes the controlled production job tool and its three-step confirmation protocol;
- * raise it only intentionally when a new worker capability requires model-facing text.
+ * The worker budget includes controlled production jobs and the structured Feishu answer schema.
+ * Raise it only intentionally when a new worker capability requires model-facing text.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 43_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 44_600 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -207,6 +207,26 @@ async function drive(host: Host) {
   const retainedText = '按退款审批时间为空的零售锁单计算，共 7,232 单。Pro Max 60.8%，Max 37.8%，Ultra 1.4%。'
   await run(workerA, 'orchestrator_report', { ...report, reply_to_trigger_id: retained.id, reply_text: retainedText })
   await run(master, 'orchestrator_reply', { ...cm3Reply, trigger_id: retained.id, text: retainedText })
+  const sales = feishu('12', '@bot 奕境X9近期销量', { root_id: 'om_1' })
+  await runtime.receive(sales)
+  const salesText = '奕境 X9 最新可查月份为 2026 年 10 月。'
+  const salesTable = { columns: ['月份', '上险量'],
+    rows: [['2026-10', [{ text: '2,600', bold: true }, { text: ' 辆' }]], ['2026-09', '302 辆']],
+    notes: ['来源 TP&MIX-ways · 数据截至 2026-10'] }
+  const salesReport = { ...report, reply_to_trigger_id: sales.id, reply_text: salesText, reply_table: salesTable }
+  await expect(run(workerA, 'orchestrator_report', { ...salesReport, reply_table: { ...salesTable, rows: [['2026-10']] } }))
+    .rejects.toThrow('Each row must have one cell per column')
+  await run(workerA, 'orchestrator_report', salesReport)
+  expect(runtime.store.tickets.get(a)?.answerTables?.[sales.id]?.rows).toEqual(salesTable.rows)
+  await run(master, 'orchestrator_reply', { ...cm3Reply, trigger_id: sales.id, text: salesText })
+  const salesCall = lark.mock.calls.map(([args]) => args).find(args => args.includes('om_12') && args.includes('interactive'))!
+  const salesCard = JSON.parse(salesCall[salesCall.indexOf('--content') + 1]!)
+  expect(salesCard.body.elements[1].rows).toEqual([{ col_0: '2026-10', col_1: '**2,600** 辆' }, { col_0: '2026-09', col_1: '302 辆' }])
+  expect(salesCard.body.elements[2].content).toContain('数据截至 2026-10')
+  expect(runtime.store.tickets.get(a)?.answerTables?.[sales.id]).toBeUndefined()
+  const beforeRetry = lark.mock.calls.length
+  expect(await run(master, 'orchestrator_reply', { ...cm3Reply, trigger_id: sales.id, text: salesText })).toEqual({ status: 'sent' })
+  expect(lark).toHaveBeenCalledTimes(beforeRetry)
   const other = feishu('9', '@bot 顺便看看这个')
   await runtime.receive(other)
   await run(master, 'orchestrator_route', { decisions: [{ kind: 'attach', ticket_id: a, trigger_id: other.id }] })

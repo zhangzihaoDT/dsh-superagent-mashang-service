@@ -94,7 +94,11 @@ it('renders a verified synthetic Mix receipt into the structured table without p
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-it('validates a synthetic Service Receipt and preserves partial_success without running production queries', async () => {
+it.each([
+  { total: 2, filled: 1, userCars: 1, retained: 1, share: 0.5, label: '50.00%' },
+  { total: 2, filled: 0, userCars: 0, retained: 1, share: null, label: '暂不展示（订单类型填充率低于 50%）' },
+  { total: 0, filled: 0, userCars: 0, retained: 0, share: null, label: '不可计算（累计锁单为 0）' },
+])('preserves the verified launch receipt and renders the user-car share as $label', async ({ total, filled, userCars, retained, share, label }) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-service-receipt-')))
   try {
     const snapshotDir = join(root, 'snapshot-v1')
@@ -128,13 +132,13 @@ it('validates a synthetic Service Receipt and preserves partial_success without 
         lock_data_cutoff: '2026-12-03T10:00:00+08:00',
         lock_cutoff: '2026-12-03T10:00:00+08:00',
         requested_as_of: '2026-12-03',
-        cumulative_lock_count: 2,
-        user_car_lock_count: 1,
-        user_car_share: 0.5,
-        retained_lock_count: 1,
+        cumulative_lock_count: total,
+        user_car_lock_count: userCars,
+        user_car_share: share,
+        retained_lock_count: retained,
         retention_basis: 'snapshot_refund_status',
-        order_type_filled_count: 1,
-        order_type_filled_ratio: 0.5,
+        order_type_filled_count: filled,
+        order_type_filled_ratio: total ? filled / total : null,
         test_orders_excluded: 0,
         checks: { deduplication: { status: 'passed' }, denominators: { status: 'passed' } },
       },
@@ -159,8 +163,17 @@ it('validates a synthetic Service Receipt and preserves partial_success without 
     const result = await executeServiceQuery(root, join(snapshotDir, 'snapshot.json'),
       { job: 'launch-lock-summary', params: { generation: 'LS9' } }, new AbortController().signal)
     expect(result.version).toBe('snapshot-v1')
-    expect(result.receipt).toMatchObject({ status: 'partial_success', result: { cumulative_lock_count: 2 } })
+    expect(result.receipt).toMatchObject({ status: 'partial_success', result: { cumulative_lock_count: total } })
     expect(result.message).toContain('LS9 上市累计锁单')
     expect(result.message).toContain('部分订单的订单类型未填')
+    expect(result.table).toMatchObject({
+      columns: ['指标', '数值'],
+      rows: [
+        ['累计锁单', [{ text: String(total), bold: true }, { text: ' 笔' }]],
+        ['用户车', [{ text: userCars + ' 笔 · 占比 ' }, { text: label, bold: share !== null }]],
+        ['留存锁单', [{ text: String(retained), bold: true }, { text: ' 笔（按快照退款状态）' }]],
+      ],
+      notes: expect.arrayContaining([expect.stringContaining('部分订单的订单类型未填'), expect.stringContaining('快照 snapshot-v1')]),
+    })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

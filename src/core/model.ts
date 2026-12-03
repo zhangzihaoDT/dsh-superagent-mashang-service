@@ -8,6 +8,16 @@ export interface ThreadRef { source: string; id: string }
 /** Write-only address on a thread; the address format belongs to the source. */
 export interface ChannelRef { source: string; thread: string; address: Record<string, string> }
 
+export type TableCell = string | number | { text: string; bold?: boolean }[]
+
+/** A result table shared by business queries and Worker answers. */
+export interface StructuredResultTable {
+  introduction: string
+  columns: string[]
+  rows: TableCell[][]
+  notes: string[]
+}
+
 /** Stable key of a thread across the whole domain. */
 export const threadKey = (ref: ThreadRef): string => `${ref.source}:${ref.id}`
 /**
@@ -326,6 +336,7 @@ export interface Ticket {
   answers?: string[]
   /** User-facing text awaiting delivery, keyed by the original human trigger. */
   answerTexts?: Record<string, string>
+  answerTables?: Record<string, StructuredResultTable>
   createdAt: string
   updatedAt: string
   /** The Triggers it was accepted from: the one that started it, and the batch its Eval held. */

@@ -2,7 +2,7 @@
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
 import { latestAssignment, liveTicket, runningAssignment } from './model.ts'
-import type { ReportState, Ticket } from './model.ts'
+import type { ReportState, StructuredResultTable, Ticket } from './model.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Replies } from './replies.ts'
 import { automatic, type Tickets } from './tickets.ts'
@@ -18,6 +18,7 @@ export interface WorkerReport {
   /** The person's question this report answers, which the worker thereby takes up; authorizes the main Session to send an answer reply. */
   answers?: string
   replyText?: string
+  replyTable?: StructuredResultTable
 }
 const RECOVERY_NOTE = 'The host restarted during this ticket. Inspect the current worktree, git history and GitHub state before continuing. Do not repeat an already completed external operation. Finish the original assignment and report its status.'
 
@@ -125,6 +126,8 @@ export class Assignments extends EnginePart {
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers && report.replyText) {
       ticket.answerTexts = { ...ticket.answerTexts, [report.answers]: report.replyText }
+      if (report.replyTable) ticket.answerTables = { ...ticket.answerTables, [report.answers]: report.replyTable }
+      else if (ticket.answerTables) delete ticket.answerTables[report.answers]
     }
     if (report.answers) this.takeUp(ticketId, report.answers)
     if (report.state === 'blocked' || report.state === 'failed') ticket.undelivered = ticket.undelivered.filter(id => !automatic(ticket.inputs.find(input => input.id === id)))

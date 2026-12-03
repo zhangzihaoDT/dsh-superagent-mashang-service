@@ -1,5 +1,5 @@
 /** Ports the core depends on. Sources, policies, assessors, executors, and channels are project-specific. */
-import type { Assignment, ChannelRef, Decision, DecisionKind, Mandate, MandateBasis, Strength, Thread, Ticket, TicketEndBy, TicketOutcome, Trigger }
+import type { Assignment, ChannelRef, Decision, DecisionKind, Mandate, MandateBasis, Strength, StructuredResultTable, Thread, Ticket, TicketEndBy, TicketOutcome, Trigger }
   from './model.ts'
 import type { Reason } from './reasons.ts'
 
@@ -68,12 +68,14 @@ export interface Executor {
   stop(ticket: Ticket, assignment: Assignment, reason: string): void
 }
 
-/** Structured result data supplied by a verified business query. */
+/** Order mix tables, including receipts queued before general tables were supported. */
 export interface ResultTable {
   introduction: string
   sections: { description: string; rows: { label: string; count: number; totalShare: string; knownShare: string }[] }[]
   notes: string
 }
+
+export type ReplyTable = ResultTable | StructuredResultTable
 
 /** The serialized Feishu API body saved with the Outbox receipt. */
 export interface FeishuReplyPayload {
@@ -95,7 +97,7 @@ export interface OutboundMessage {
   /** Compatibility with receipts queued before reply purposes were persisted. */
   businessJobResult?: true
   purpose?: 'answer' | 'result' | 'attention' | 'business-result'
-  table?: ResultTable
+  table?: ReplyTable
   feishuReply?: FeishuReplyPayload
 }
 /** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */

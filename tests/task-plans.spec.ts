@@ -423,7 +423,10 @@ describe('Fast Path service queries', () => {
     const { host } = await fixture(job, fallback)
     const message = '数据截止 2026-01-31\n' + '配置、分母、缺失、冲突、覆盖率。\n'.repeat(30)
     const table = job === 'order-config-mix' ? { introduction: '## LS8 配置 Mix', notes: '数据截止 2026-01-31',
-      sections: [{ description: '仅统计用户车', rows: [{ label: '六座', count: 10, totalShare: '50%', knownShare: '100%' }] }] } : undefined
+      sections: [{ description: '仅统计用户车', rows: [{ label: '六座', count: 10, totalShare: '50%', knownShare: '100%' }] }] } : {
+      introduction: 'LS9 上市累计锁单', columns: ['指标', '数值'], rows: [['累计锁单', 10]],
+      notes: ['数据截止 2026-01-31'],
+    }
     const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'query-run', status: 'success', message, table })
     try {
       const trigger = feishu('expansion-query', request, { chat_type: 'p2p' })
@@ -435,13 +438,16 @@ describe('Fast Path service queries', () => {
       expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job, deliveredAt: expect.any(String) })
       const receipt = host.runtime.store.receipts.get(key(job, trigger.id))
       expect(receipt).toMatchObject({ status: 'sent', text: expect.stringContaining(message),
-        feishuReply: { msg_type: table ? 'interactive' : 'post' } })
+        feishuReply: { msg_type: 'interactive' } })
       const content = JSON.parse(receipt!.feishuReply!.content)
-      if (table) {
-        const elements = content.body.elements
+      const elements = content.body.elements
+      if (table.sections) {
         expect(elements[2]).toMatchObject({ tag: 'table', rows: table.sections[0]!.rows })
-        expect(elements.at(-1).content).toContain('运行编号 query-run')
-      } else expect(content.zh_cn.content[0][0].text).toContain(message)
+      } else {
+        expect(elements[1]).toMatchObject({ tag: 'table', rows: [{ col_0: '累计锁单', col_1: 10 }] })
+        expect(elements.at(-1).content).toContain('- 数据截止 2026-01-31')
+      }
+      expect(elements.at(-1).content).toContain('运行编号 query-run')
       expect(host.stream).toHaveBeenCalledTimes(fallback ? 1 : 0)
       expect(host.runtime.store.tickets.list()).toEqual([])
       expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])

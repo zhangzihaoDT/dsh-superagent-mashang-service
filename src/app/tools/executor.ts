@@ -12,6 +12,16 @@ import type { BusinessJobs } from '../business-jobs.ts'
 import { BUSINESS_DATASET_IDS, BUSINESS_JOB_IDS } from '../business-jobs.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
+const replyCell = z.union([z.string().max(2000), z.number(), z.array(z.strictObject({
+  text: z.string().min(1).max(2000),
+  bold: z.boolean().optional(),
+})).min(1).max(12)])
+const replyTable = z.strictObject({
+  columns: z.array(z.string().trim().min(1).max(80)).min(1).max(8),
+  rows: z.array(z.array(replyCell)).min(1).max(100),
+  notes: z.array(z.string().trim().min(1).max(1500)).max(15).optional(),
+}).refine(table => table.rows.every(row => row.length === table.columns.length), 'Each row must have one cell per column.')
+
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'followForContext'>
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'replyStatus' | 'atomic'>
@@ -112,6 +122,8 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         reply_text: z.string().trim().min(1).optional()
           .describe('The user-facing answer only, paired with reply_to_trigger_id. Keep internal evidence and execution notes in summary.'),
         reply_to_trigger_id: z.string().min(1).optional().describe('The explicit human question this report answers; never for ordinary progress.'),
+        reply_table: replyTable.optional()
+          .describe('Optional Feishu answer table. Use reply_text for the conclusion and notes for the scope, caveats and sources. Cells are strings, numbers or arrays of {text, bold?} for partial emphasis.'),
       }).strict(),
       execute: async (args, signal) => {
         if ((args.reply_to_trigger_id === undefined) !== (args.reply_text === undefined)) {
@@ -120,6 +132,9 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         const current = host.store.tickets.get(ticketId)
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
         const target = args.reply_to_trigger_id && host.store.triggers.get(args.reply_to_trigger_id)
+        if (args.reply_table && (!args.reply_text || !target || target.channel?.source !== 'feishu')) {
+          throw new Error('Submit reply_table with reply_text for a Feishu question.')
+        }
         if (target && target.channel?.source !== 'feishu' && args.reply_text && wordCount(args.reply_text) > IM_WORDS) {
           throw new Error(`At most ${IM_WORDS} words for an answer outside Feishu.`)
         }
@@ -130,7 +145,10 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           if (refused) throw new Error(refused)
           const report = { state: args.state, summary: args.summary, ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
-            ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id, replyText: args.reply_text } : {}) }
+            ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id, replyText: args.reply_text } : {}),
+            ...(args.reply_table && args.reply_text ? { replyTable: {
+              introduction: args.reply_text, columns: args.reply_table.columns, rows: args.reply_table.rows, notes: args.reply_table.notes ?? [],
+            } } : {}) }
           const updated = host.engine.report(ticketId, report)
           const relay = reportRelay(updated, report)
           if (relay) host.sessions.relay(relay.id, relay.text)

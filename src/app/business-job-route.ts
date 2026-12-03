@@ -1,4 +1,4 @@
-import { key, type Engine, type OutboundMessage, type ResultTable, type Trigger } from '../core/index.ts'
+import { key, type Engine, type OutboundMessage, type ReplyTable, type Trigger } from '../core/index.ts'
 import { FeishuReplyTooLarge } from '../sources/feishu-reply.ts'
 import { KV } from '../kv.ts'
 import { allowedSender, principalForTrigger, resolvePrincipal } from '../policy.ts'
@@ -283,7 +283,7 @@ export class BusinessJobRoute {
     let runId: string
     let status: string
     let message: string
-    let table: ResultTable | undefined
+    let table: ReplyTable | undefined
     let timingMs: NonNullable<TaskDecisionRecord['jobResult']>['timingMs']
     let completedAt: string | undefined
     if (job === CPCA_JOB) {
@@ -319,10 +319,15 @@ export class BusinessJobRoute {
         jobResult: { runId, status, ...(timingMs && { timingMs }) },
         ...(record.explicitJob ? { explicitJob: { ...record.explicitJob, execution_status: outcomeStatus(status) } } : {}),
       } : undefined
-      const footer = `运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`
+      const runLabel = `运行编号 ${runId}`
+      const route = result ? routeFooter(result) : ''
+      const footer = [runLabel, route].filter(Boolean).join('\n\n')
       const text = `${message}\n${footer}`
       try {
-        this.reply(trigger, job, text, true, table && { ...table, notes: `${table.notes}\n\n${footer}` })
+        const withFooter = table && ('columns' in table
+          ? { ...table, notes: [...table.notes, runLabel, ...route.split('\n').slice(1)] }
+          : { ...table, notes: `${table.notes}\n\n${footer}` })
+        this.reply(trigger, job, text, true, withFooter)
       } catch (error) {
         if (!(error instanceof FeishuReplyTooLarge) || !result) throw error
         store.set(entry, { ...result, resultDeliveryError: { reason: error.message, text } })
@@ -340,7 +345,7 @@ export class BusinessJobRoute {
       && !!allowedSender(settings, principal)
   }
 
-  private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true, table?: ResultTable): void {
+  private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true, table?: ReplyTable): void {
     if (trigger.channel) this.host.send({ id: key(job, trigger.id), channel: trigger.channel,
       text, kind: 'reply', triggerId: trigger.id, ...(businessJobResult && { purpose: 'business-result' as const }), ...(table && trigger.channel.source === 'feishu' && { table }) })
   }
