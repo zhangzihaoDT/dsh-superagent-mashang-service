@@ -1371,11 +1371,14 @@ it('tells the main Session of each requeue of the same Trigger', async () => {
   expect(requeued()).toBe(2)
 })
 
-it('keeps replies and acknowledgements to an IM conversation within the IM limit', async () => {
+it('keeps acknowledgements and attention short while delivering long IM results', async () => {
   const { ticket, trigger, sessionId } = await acceptedTicket()
   const long = Array.from({ length: IM_WORDS + 1 }, () => 'word').join(' ')
+  await runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'clarification', human_action: 'Which variant?' })
+  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'attention',
+    human_action: 'Which variant?', text: long })).rejects.toThrow(`maximum is ${IM_WORDS}`)
   await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'reviewed' })
-  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text: long })).rejects.toThrow(`maximum is ${IM_WORDS}`)
+  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text: long })).resolves.toEqual({ status: 'sent' })
   const follow = feishu('3', '还有一个问题', { mentions: [], root_id: trigger.meta.messageId as string, sender_id: MEMBER })
   await receive(follow)
   await expect(runTool(sessionId, 'orchestrator_ack', { trigger_id: follow.id, text: long })).rejects.toThrow(`at most ${IM_WORDS} words`)

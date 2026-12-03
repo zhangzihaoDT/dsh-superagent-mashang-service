@@ -68,6 +68,8 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 
    Both configurations share the keychain entry for the app secret. To remove only the bot configuration, delete its directory; do not run `lark-cli config remove`, which would affect the shared secret.
 
+Before rolling the IM delivery upgrade into production, use the configured bot in a test chat. Verify that a Ticket result and an answer over 100 words arrive in the original thread. Check headings, lists, links, code and Markdown tables on desktop and mobile. Run an `order-config-mix` query with more than ten rows and check native table pagination and the run ID on Feishu 7.20 or later. The bot wrapper must also pass stdin through to `lark-cli api` for large plain-text replies.
+
 ## Install
 
 Run this block once, on a machine that has no `superagent` profile yet:

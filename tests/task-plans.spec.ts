@@ -112,6 +112,24 @@ describe('unified decision paths', () => {
     } finally { await host.stop() }
   })
 
+  it('records an oversized business result with its run ID before enqueueing delivery', async () => {
+    const { host } = await fixture('native')
+    const message = '订单🙂'.repeat(15000)
+    const refresh = vi.spyOn(BusinessJobs.prototype, 'executeTrigger').mockResolvedValue({ runId: 'large-run', status: 'success', message })
+    try {
+      const trigger = feishu('oversized-result', '/job data-refresh-config-attribute')
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({
+        jobResult: { runId: 'large-run', status: 'success' },
+        resultDeliveryError: { reason: expect.stringContaining('140 KiB'), text: expect.stringContaining(message + '\n运行编号 large-run') },
+      })
+      expect(host.runtime.store.receipts.waiting()).toEqual([])
+      expect(host.runtime.store.receipts.get(key('data-refresh-config-attribute', trigger.id))).toBeUndefined()
+    } finally { await host.stop() }
+  })
+
   it('asks for missing parameters after a valid fallback decision and performs no business operation', async () => {
     const { host, run } = await fixture('cpca-weekly-briefing', 'http')
     try {
@@ -310,7 +328,9 @@ describe('Fast Path service queries', () => {
     vi.stubEnv('DSH_SUPERAGENT_BUSINESS_ROOT', directory)
     const { host } = await fixture(job, fallback)
     const message = '数据截止 2026-01-31\n' + '配置、分母、缺失、冲突、覆盖率。\n'.repeat(30)
-    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'query-run', status: 'success', message })
+    const table = job === 'order-config-mix' ? { introduction: '## LS8 配置 Mix', notes: '数据截止 2026-01-31',
+      sections: [{ description: '仅统计用户车', rows: [{ label: '六座', count: 10, totalShare: '50%', knownShare: '100%' }] }] } : undefined
+    const query = vi.spyOn(ServiceQueries.prototype, 'run').mockResolvedValue({ runId: 'query-run', status: 'success', message, table })
     try {
       const trigger = feishu('expansion-query', request, { chat_type: 'p2p' })
       host.runtime.receive(trigger)
@@ -319,7 +339,15 @@ describe('Fast Path service queries', () => {
       await host.runtime.idle()
       expect(query).toHaveBeenCalledExactlyOnceWith({ job, params }, trigger.id, expect.any(AbortSignal))
       expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job, deliveredAt: expect.any(String) })
-      expect(host.runtime.store.receipts.get(key(job, trigger.id))).toMatchObject({ status: 'sent', text: expect.stringContaining(message) })
+      const receipt = host.runtime.store.receipts.get(key(job, trigger.id))
+      expect(receipt).toMatchObject({ status: 'sent', text: expect.stringContaining(message),
+        feishuReply: { msg_type: table ? 'interactive' : 'post' } })
+      const content = JSON.parse(receipt!.feishuReply!.content)
+      if (table) {
+        const elements = content.body.elements
+        expect(elements[2]).toMatchObject({ tag: 'table', rows: table.sections[0]!.rows })
+        expect(elements.at(-1).content).toContain('运行编号 query-run')
+      } else expect(content.zh_cn.content[0][0].text).toContain(message)
       expect(host.stream).toHaveBeenCalledTimes(fallback ? 1 : 0)
       expect(host.runtime.store.tickets.list()).toEqual([])
       expect([...host.agents.keys()].filter(id => id.startsWith('worker-'))).toEqual([])

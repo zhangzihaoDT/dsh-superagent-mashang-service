@@ -1,7 +1,7 @@
 /** Reliable outbound message delivery backed by persistent receipts and retried reply effects. */
-import type { OutboundMessage, Outbox as OutboxPort, ReplyStatus } from '../core/index.ts'
+import type { FeishuReplyPayload, OutboundMessage, Outbox as OutboxPort, ReplyStatus } from '../core/index.ts'
 import type { Commands } from '../infra/commands.ts'
-import { checkedImText } from '../infra/text.ts'
+import { canDowngradeFeishuReply, prepareFeishuReply } from '../sources/feishu-reply.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { FAILURES_BEFORE_ERROR, Later, type Effects } from './effects.ts'
 import type { Store } from './store.ts'
@@ -27,17 +27,17 @@ export class Outbox implements OutboxPort {
   }
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
-    // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu' && !message.businessJobResult) {
-      checkedImText(message.text)
-      const footer = message.result && message.ticketId ? this.host.resultFooter?.(message.ticketId) : undefined
-      if (footer) {
-        const text = `${message.text}\n\n${footer}`
-        try { checkedImText(text); message = { ...message, text } } catch { /* Preserve results already at the message limit. */ }
-      }
-    }
     const { store, effects } = this.host
-    store.atomic(() => { if (store.receipts.add(message)) effects.enqueue('reply', message.id, {}) })
+    store.atomic(() => {
+      if (store.receipts.get(message.id)) return
+      if (message.channel.source === 'feishu') {
+        const footer = message.result && message.ticketId ? this.host.resultFooter?.(message.ticketId) : undefined
+        if (footer) message = { ...message, text: `${message.text}\n\n${footer}` }
+        const feishuReply = prepareFeishuReply(message)
+        if (feishuReply) message = { ...message, feishuReply }
+      }
+      if (store.receipts.add(message)) effects.enqueue('reply', message.id, {})
+    })
   }
   status(id: string): ReplyStatus | undefined { return this.host.store.receipts.get(id)?.status }
   withdraw(id: string): void {
@@ -47,18 +47,32 @@ export class Outbox implements OutboxPort {
   sent(): Promise<void> { return this.host.effects.idle('reply') }
   private async deliver(id: string): Promise<void> {
     const { store, sources, commands } = this.host
-    const receipt = store.receipts.get(id)
+    let receipt = store.receipts.get(id)
     if (receipt?.status !== 'pending') return
     if (!sources.instance(receipt.channel.source)?.enabled) throw new Later('The Source is off or not installed')
     // Hold later messages for the same ticket and conversation behind an earlier pending message until it exceeds the failure threshold.
     if (store.receipts.behind(id, FAILURES_BEFORE_ERROR)) throw new Later('An earlier message of this ticket to this conversation waits')
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
-    const result = await sources.send(receipt, commands)
-    if (result === 'waiting') throw new Later('The Source is not installed')
-    store.atomic(() => {
-      store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
-      if (result === 'sent') this.host.delivered?.(receipt)
-    })
+    for (;;) {
+      let result: Awaited<ReturnType<SourceRegistry['send']>>
+      try { result = await sources.send(receipt, commands) }
+      catch (error) {
+        const previous = receipt.feishuReply
+        if (!previous || !canDowngradeFeishuReply(previous, error)) throw error
+        const next: FeishuReplyPayload | undefined = prepareFeishuReply(receipt, previous.msg_type)
+        if (!next) throw error
+        if (!store.receipts.setFeishuReply(id, next)) return
+        receipt = { ...receipt, feishuReply: next }
+        continue
+      }
+      if (result === 'waiting') throw new Later('The Source is not installed')
+      const delivered = receipt
+      store.atomic(() => {
+        store.receipts.settle(delivered, result === 'gone' ? 'channelGone' : 'sent')
+        if (result === 'sent') this.host.delivered?.(delivered)
+      })
+      return
+    }
   }
 }

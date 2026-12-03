@@ -387,7 +387,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
 | `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
 | `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
-| `src/sources/feishu-channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
+| `src/sources/feishu-channel.ts`, `src/sources/feishu-reply.ts` | Feishu topic replies, payload selection, budget checks and format downgrade |
 | `src/sources/feishu-read.ts` | The `feishu/` reads of a Trigger's message, its root, parent and topic, and `feishuThreadContext`, which gives them to assessments with their images |
 | `src/sources/admission-context.ts` | The bounded window an assessment starts from: the first pages of a Trigger's Thread, read through its kind, and the messages around the Trigger |
 | `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
@@ -429,6 +429,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/explicit-job.spec.ts` | Structured explicit Job command parsing, JSON boundaries, and ambiguous input |
 | `tests/service-query-receipt.spec.ts` | Synthetic Service Receipt validation and partial-success result rendering without production data |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
+| `tests/feishu-reply.spec.ts` | Rich reply encoding, size budgets, downgrade and restart |
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
@@ -579,6 +580,8 @@ Settings and prompt saves return the saved configuration. Policy sync returns th
 - Other loaded messages as `{id, from, preview}` stubs of 50 characters. `orchestrator_eval_read` expands them by id.
 
 Ticket cards use the closed `TICKET_STATES` set from `src/app/cards.ts`: an open stage such as `person/review` or `working/queued`, or an ended outcome. Acknowledgements are limited to 100 words whether submitted through accept, assessment or `orchestrator_ack`.
+
+Feishu attention replies also have a 100-word limit. Ticket results, registered Business Job results and formal answers use native Feishu Markdown, with a 28 KiB serialized request budget. A configuration Mix result can use a Card JSON 2.0 native table with the same budget. The Outbox records the chosen payload before sending. Rich content that exceeds the budget or is explicitly rejected can fall back to the full plain text, up to 140 KiB. Timeouts retry the stored payload with its original idempotency key. Results beyond the plain-text budget are refused before enqueue. A Business Job's route record retains the original result, delivery error and run ID.
 
 ### Read resources
 

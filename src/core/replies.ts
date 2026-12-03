@@ -85,7 +85,8 @@ export class Replies extends EnginePart {
     const asker = attention?.triggerId ? this.repo.triggers.get(attention.triggerId) : undefined
     const channel = request.purpose === 'answer' ? trigger!.channel : asker?.channel ?? (ticket ? this.sourceChannel(ticket) : undefined)
     if (!channel) throw new UserError('noChannel')
-    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...request.purpose === 'result' && channel.source === 'feishu' ? { result: true } : {}, ...ticket ? { ticketId: ticket.id } : {} })
+    if (channel.source !== 'feishu' && request.text.length > 20000) throw new Error('Reply text exceeds 20000 characters.')
+    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', purpose: request.purpose, ...request.purpose === 'result' && channel.source === 'feishu' ? { result: true } : {}, ...ticket ? { ticketId: ticket.id } : {} })
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       if (ticket.answerTexts) delete ticket.answerTexts[trigger.id]

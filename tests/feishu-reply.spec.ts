@@ -1,0 +1,111 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { Effects } from '../src/app/effects.ts'
+import { Outbox } from '../src/app/outbox.ts'
+import { Store } from '../src/app/store.ts'
+import type { OutboundMessage, ResultTable } from '../src/core/index.ts'
+import { CliError, Commands } from '../src/infra/commands.ts'
+import { HealthBoard } from '../src/infra/health.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { feishuKind } from '../src/sources/feishu.ts'
+import { feishuChannel } from '../src/sources/feishu-trigger.ts'
+import { FeishuReplyTooLarge, prepareFeishuReply } from '../src/sources/feishu-reply.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { testDeployment } from './fixtures/deployment.ts'
+
+const result: OutboundMessage = { id: 'mix', kind: 'reply', purpose: 'business-result',
+  channel: feishuChannel('oc_chat', 'om_source', true),
+  text: '配置 Mix\n\n增程 12 笔\n\n数据截止 · 运行编号 query-run' }
+const section = { description: '覆盖率 100%', rows: [{ label: '配置 | A', count: 12, totalShare: '100%', knownShare: '100%' }] }
+const table: ResultTable = { introduction: '## 配置 Mix\n\n仅统计用户车', sections: [section, { ...section, description: '按动力 · 增程' }],
+  notes: '数据截止 · 运行编号 query-run' }
+
+it('uses actual double-serialized UTF-8 size at the rich and plain limits', () => {
+  const text = '中🙂"\\\n'.repeat(500)
+  const post = prepareFeishuReply({ ...result, text })!
+  expect(post.msg_type).toBe('post')
+  const remainingRich = 28 * 1024 - Buffer.byteLength(JSON.stringify(post))
+  expect(prepareFeishuReply({ ...result, text: text + 'a'.repeat(remainingRich) })?.msg_type).toBe('post')
+  expect(prepareFeishuReply({ ...result, text: text + 'a'.repeat(remainingRich) + 'a' })?.msg_type).toBe('text')
+
+  const plainText = text.repeat(10)
+  const plain = prepareFeishuReply({ ...result, text: plainText })!
+  expect(plain.msg_type).toBe('text')
+  expect(JSON.parse(plain.content).text).toBe(plainText)
+  const remainingText = 140 * 1024 - Buffer.byteLength(JSON.stringify(plain))
+  expect(prepareFeishuReply({ ...result, text: plainText + 'a'.repeat(remainingText) })?.msg_type).toBe('text')
+  expect(() => prepareFeishuReply({ ...result, text: plainText + 'a'.repeat(remainingText) + 'a' })).toThrow(FeishuReplyTooLarge)
+})
+
+it('falls back to Markdown with all rows when a card exceeds its table budget', () => {
+  const sections = Array.from({ length: 6 }, (_, index) => ({ ...section,
+    rows: [{ ...section.rows[0]!, label: `配置 | ${index}` }] }))
+  const reply = prepareFeishuReply({ ...result, table: { ...table, sections } })!
+  expect(reply.msg_type).toBe('post')
+  const text = JSON.parse(reply.content).zh_cn.content[0][0].text
+  for (let index = 0; index < 6; index++) expect(text).toContain(`| 配置 \\| ${index} | 12 | 100% | 100% |`)
+  expect(text).toContain(table.notes)
+})
+
+it('persists a downgrade across restart, retries ambiguous failures without changing format, and drops a recalled target', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'feishu-reply-'))
+  const path = join(directory, 'store.sqlite')
+  let clock = Date.now()
+  let store = new Store(path)
+  const sources = new SourceRegistry(() => SettingsSchema.parse({ sources: { feishu: { enabled: true, config: { directMessages: true } } } }))
+  sources.register(feishuKind)
+  const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+  const lark = vi.spyOn(commands, 'lark')
+  const start = () => {
+    const effects = new Effects(store, new HealthBoard(), () => clock)
+    const outbox = new Outbox({ store, effects, sources, commands, paused: () => false })
+    effects.start()
+    return outbox
+  }
+  try {
+    let outbox = start()
+    lark.mockRejectedValueOnce(new CliError('Invalid card content', 230099))
+      .mockRejectedValueOnce(new CliError('lark-cli timed out'))
+    outbox.send({ ...result, table })
+    await outbox.sent()
+    expect(lark).toHaveBeenCalledTimes(2)
+    const card = JSON.parse(lark.mock.calls[0]![0][lark.mock.calls[0]![0].indexOf('--content') + 1]!)
+    expect(card.body.elements.filter((item: { tag: string }) => item.tag === 'table')).toHaveLength(2)
+    expect(card.body.elements[2]).toMatchObject({ tag: 'table', page_size: 1, rows: section.rows })
+    expect(store.receipts.get(result.id)).toMatchObject({ status: 'pending', feishuReply: { msg_type: 'post' } })
+
+    const timedOut = lark.mock.calls[1]
+    store.close()
+    store = new Store(path)
+    clock += 5000
+    lark.mockRejectedValueOnce(new CliError('Message content length exceeds limit', 230025)).mockResolvedValueOnce({})
+    outbox = start()
+    await outbox.sent()
+    expect(lark.mock.calls[2]).toEqual(timedOut)
+    const [args, , input] = lark.mock.calls[3]!
+    expect(args).toEqual(['api', 'POST', '/open-apis/im/v1/messages/om_source/reply', '--data', '-'])
+    expect(JSON.parse(input!)).toMatchObject({ msg_type: 'text', reply_in_thread: true })
+    expect(JSON.parse(JSON.parse(input!).content).text).toBe(result.text)
+    expect(store.receipts.get(result.id)?.status).toBe('sent')
+
+    lark.mockRejectedValueOnce(new CliError('Target withdrawn', 230011))
+    outbox.send({ ...result, id: 'recalled' })
+    await outbox.sent()
+    expect(store.receipts.get('recalled')).toMatchObject({ status: 'dropped', dropped: { reason: 'channelGone' } })
+    expect(lark).toHaveBeenCalledTimes(5)
+  } finally {
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+it('keeps legacy replies, acknowledgements and attention on the short-message path', () => {
+  const long = '实际结果。 detailed result. '.repeat(101)
+  const legacy = { ...result, purpose: undefined }
+  expect(prepareFeishuReply({ ...legacy, businessJobResult: true, text: long })).toBeUndefined()
+  expect(prepareFeishuReply({ ...legacy, text: '收到。', kind: 'acknowledgement' })).toBeUndefined()
+  expect(() => prepareFeishuReply({ ...legacy, kind: 'acknowledgement', text: long })).toThrow('maximum is 100')
+  expect(() => prepareFeishuReply({ ...result, purpose: 'attention', text: long })).toThrow('maximum is 100')
+})

@@ -4,6 +4,7 @@ import { mkdir, open, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
+import type { ResultTable } from '../core/index.ts'
 import { createDataPreparation } from '../../plugins/dsh-data-prep/index.js'
 import { readJson, writeJson } from './business-jobs.ts'
 import { managedProjects, projectEnvironment, verifyCapability, verifyProject } from './managed-projects.ts'
@@ -76,6 +77,7 @@ export type QueryResult = {
   message: string
   timingMs?: { prepare: number; query: number }
   receipt?: QueryReceipt
+  table?: ResultTable
   service?: ServiceVersion
   snapshotVersion?: string
   completedAt?: string
@@ -122,7 +124,7 @@ const errorLabels: Record<string, string> = {
   AMBIGUOUS_DIMENSION: '配置名称对应多个编码，请指定 config:<属性编码>',
 }
 
-function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): string {
+function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): { message: string; table?: ResultTable } {
   if (command.job === 'launch-lock-summary') {
     const result = launchResult.parse(receipt.result)
     const window = launchScope.parse(receipt.scope).time_window
@@ -134,14 +136,14 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
     const share = result.user_car_share === null
       ? result.cumulative_lock_count === 0 ? '不可计算（累计锁单为 0）' : '暂不展示（订单类型填充率低于 50%）'
       : pct(result.user_car_share)
-    return [
+    return { message: [
       `${result.generation} 上市累计锁单`,
       `上市日 ${result.launch_date} · 开放时间 ${cnTime(result.launch_open_at)}${result.launch_open_source === 'launch_day_start_fallback' ? '（按上市日零点）' : '（首笔合格锁单）'}`,
       `累计锁单 ${result.cumulative_lock_count} · 用户车 ${result.user_car_lock_count} · 用户车占比 ${share}`,
       `留存锁单 ${result.retained_lock_count}（${result.retention_basis === 'refund_approval_as_of' ? '按截至统计时点的退款审批' : '按快照退款状态'}）`,
       `订单类型填充 ${result.order_type_filled_count}/${result.cumulative_lock_count} · 剔除内部测试单 ${result.test_orders_excluded} 笔`,
       `统计截止 ${cnTime(result.lock_cutoff)} · 锁单数据截止 ${cnTime(result.lock_data_cutoff)}（北京时间）`,
-    ].join('\n')
+    ].join('\n') }
   }
   const result = mixResult.parse(receipt.result)
   const mix = mixScope.parse(receipt.scope)
@@ -154,26 +156,34 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
       (command.params.group_by === 'power_type') !== !!result.by_power_type) {
     throw new Error('配置 Mix 回执与请求口径不一致')
   }
-  const section = (r: z.infer<typeof breakdown>) => [
-    `总分母 ${r.total_orders} · 已知分母 ${r.known_orders} · 缺失 ${r.missing_orders} · 冲突 ${r.conflict_orders} · 覆盖率 ${pct(r.coverage)}`,
-    ...r.groups.map(g => `• ${g.value} ${g.count} 笔 · 全量占比 ${pct(g.share_of_total)} · 已知项占比 ${pct(g.share_of_known)}`),
-  ]
+  const section = (r: z.infer<typeof breakdown>, title?: string): ResultTable['sections'][number] => ({
+    description: [
+      ...(title ? [title] : []),
+      `总分母 ${r.total_orders} · 已知分母 ${r.known_orders} · 缺失 ${r.missing_orders} · 冲突 ${r.conflict_orders} · 覆盖率 ${pct(r.coverage)}`,
+    ].join('\n'),
+    rows: r.groups.map(g => ({ label: g.value, count: g.count, totalShare: pct(g.share_of_total), knownShare: pct(g.share_of_known) })),
+  })
   const filters = ['order_type', 'power_type', 'test_drives', 'internal_test_orders'].flatMap((field, index) => {
     const value = scope.filters[field]
     return typeof value === 'string' ? [`${['订单类型', '动力', '试驾车', '内部测试单'][index]} ${value === 'include' ? '包含' : value === 'exclude' ? '排除' : value}`] : []
   })
-  return [
+  const introduction = [
     `${command.params.generation ?? command.params.family} · ${result.dimension}${result.attribute_code ? `（${result.attribute_code}）` : ''} · ${metricLabels[metric]}`,
-    ...(filters.length ? [filters.join(' · ')] : []),
-    ...section(result),
-    ...result.by_power_type?.flatMap(group => [`按动力 · ${group.power_type}`, ...section(group)]) ?? [],
+    ...filters.length ? [filters.join(' · ')] : [],
+  ].join('\n')
+  const sections = [section(result), ...(result.by_power_type ?? []).map(group => section(group, `按动力 · ${group.power_type}`))]
+  const notes = [
     `统计窗口 ${cnTime(window.start)} 至 ${cnTime(window.end_inclusive)} · 订单事件数据截止 ${cnTime(window.event_data_cutoff)}（北京时间）`,
     ...(result.config_file_mtime ? [`配置文件时间 ${cnTime(result.config_file_mtime)} · 匹配配置的订单事件截止 ${result.latest_matched_config_event_time ? cnTime(result.latest_matched_config_event_time) : '无匹配'}`] : []),
   ].join('\n')
+  const message = [introduction, ...sections.flatMap(({ description, rows }) => [
+    description, ...rows.map(row => `• ${row.label} ${row.count} 笔 · 全量占比 ${row.totalShare} · 已知项占比 ${row.knownShare}`),
+  ]), notes].join('\n')
+  return { message, table: { introduction, sections, notes } }
 }
 
 export async function executeServiceQuery(root: string, snapshot: string, command: QueryCommand, signal: AbortSignal):
-Promise<{ receipt: QueryReceipt; message: string; version: string }> {
+Promise<{ receipt: QueryReceipt; message: string; version: string; table?: ResultTable }> {
   const argumentsChecked = queryCommand(command.job, command.params)
   if (!argumentsChecked) throw new Error('查询参数不符合 Service V1')
   const manifest = manifestSchema.parse(JSON.parse(await readFile(snapshot, 'utf8')))
@@ -213,9 +223,11 @@ Promise<{ receipt: QueryReceipt; message: string; version: string }> {
         scope.inputs[id]?.size_bytes !== manifest.datasets[id]?.size_bytes)) {
     throw new Error('Service 查询回执与固定快照或规则不一致')
   }
-  const message = [render(command, receipt, scope), ...receipt.warnings.map(w => `提示 · ${warningLabels[w.code] ?? w.code}`),
+  const { message, table } = render(command, receipt, scope)
+  const notes = [...receipt.warnings.map(w => `提示 · ${warningLabels[w.code] ?? w.code}`),
     `快照 ${scope.snapshot_version} · 规则 ${rules.slice(0, 12)}`].join('\n')
-  return { receipt, message, version: manifest.version }
+  return { receipt, message: `${message}\n${notes}`, version: manifest.version,
+    ...(table && { table: { ...table, notes: `${table.notes}\n${notes}` } }) }
 }
 
 /** Claim one read-only execution per Trigger and save the verified receipt for Outbox recovery. */
@@ -253,7 +265,7 @@ export class ServiceQueries {
       const after = await serviceVersion(root, signal)
       if (after.head !== service.head || after.sourceSha256 !== service.sourceSha256) throw new Error('查询期间 Service 源码版本发生变化')
       result = { runId, status: queried.receipt.status, receipt: queried.receipt, snapshotVersion: queried.version, service,
-        timingMs: { prepare: Math.round(queryStart - started), query: queryMs }, message: queried.message }
+        timingMs: { prepare: Math.round(queryStart - started), query: queryMs }, message: queried.message, ...(queried.table && { table: queried.table }) }
     } catch (error) {
       const detail = error instanceof z.ZodError ? 'Service 或快照回执不符合 V1' : '快照准备或 Service 执行失败'
       result = { runId, status: signal.aborted ? 'interrupted' : 'failed', message: signal.aborted ? '查询已中断' : `查询未完成 · ${detail}` }

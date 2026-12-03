@@ -188,7 +188,9 @@ async function drive(host: Host) {
   await run(workerA, 'orchestrator_report', { state: 'progress', summary: 'Needs a decision.', human_action: 'Desktop too?' })
   const cm3 = feishu('10', '@bot CM3 上市以来各款式的销量比例是多少？', { root_id: 'om_1' })
   await runtime.receive(cm3)
-  const replyText = '按零售锁单口径，CM3 上市至 2026-11-05 22:56 累计 8,024 单。Pro Max 59.4%，Max 39.1%，Ultra 1.5%。'
+  const replyText = '## 零售锁单  \n\n' + '分母是零售锁单，按车型分组并以统计时点为准。'.repeat(25) +
+    '\n\n| 款式 | 占比 |\n| --- | --- |\n| Pro Max | 59.4% |'
+  const lark = vi.mocked(Commands.prototype.lark)
   const summary = '退款审批时间为空的锁单 7,232 单。只读查询，未更新数据。'
   const report = { state: 'progress', summary, human_action: null, reply_to_trigger_id: cm3.id }
   await expect(run(workerA, 'orchestrator_report', report)).rejects.toThrow('Submit reply_to_trigger_id and reply_text together')
@@ -196,6 +198,9 @@ async function drive(host: Host) {
   const cm3Reply = { purpose: 'answer', ticket_id: a, trigger_id: cm3.id, text: replyText }
   await expect(run(master, 'orchestrator_reply', { ...cm3Reply, text: replyText + summary })).rejects.toThrow('verbatim')
   await run(master, 'orchestrator_reply', cm3Reply)
+  const answerCall = lark.mock.calls.map(([args]) => args).find(args => args.includes('om_10') && args.includes('post'))!
+  expect(answerCall).toEqual(expect.arrayContaining(['--message-id', 'om_10', '--reply-in-thread', '--msg-type', 'post']))
+  expect(JSON.parse(answerCall[answerCall.indexOf('--content') + 1]!)).toEqual({ zh_cn: { content: [[{ tag: 'md', text: replyText }]] } })
   expect(runtime.engine.reply({ purpose: 'answer', ticketId: a, triggerId: cm3.id, text: replyText }).reused).toBe(true)
   const retained = feishu('11', '@bot 那退款审批时间为空的锁单，各款式占比是多少？', { root_id: 'om_1' })
   await runtime.receive(retained)
@@ -216,6 +221,11 @@ async function drive(host: Host) {
   await runtime.pump()
   await runtime.idle()
   await run(workerA, 'orchestrator_report', { state: 'ready', summary: 'Done.' })
+  const resultText = '## Final result\n\n' + 'The configuration was checked against the reference baseline. '.repeat(20).trim()
+  await run(master, 'orchestrator_reply', { purpose: 'result', ticket_id: a, text: resultText })
+  const resultCall = lark.mock.calls.map(([args]) => args).find(args => args.includes('om_1') && args.some(arg => arg.includes('## Final result')))!
+  expect(resultCall).toEqual(expect.arrayContaining(['--reply-in-thread', '--msg-type', 'post']))
+  expect(JSON.parse(resultCall[resultCall.indexOf('--content') + 1]!).zh_cn.content[0][0].text).toContain(resultText)
   await runtime.receive(feishu('2', '再加一个按钮', { mentions: [], root_id: 'om_1' }))
   await vi.waitFor(async () => {
     await runtime.pump()

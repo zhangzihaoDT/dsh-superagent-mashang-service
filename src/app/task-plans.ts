@@ -50,6 +50,7 @@ export interface TaskDecisionRecord {
   decidedAt?: string
   completedAt?: string
   deliveredAt?: string
+  resultDeliveryError?: { reason: string; text: string }
   jobResult?: { runId: string; status: string; timingMs?: { prepare: number; query: number } }
   explicitJob?: {
     request_type: 'explicit_job'

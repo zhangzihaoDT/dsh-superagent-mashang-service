@@ -213,3 +213,11 @@ it('stops a running command when the signal of its work aborts, or the lifetime,
   await expect(other).rejects.toThrow()
   expect(Date.now() - started).toBeLessThan(4000)
 })
+
+it('passes large Feishu API request bodies through the bot CLI stdin', async () => {
+  const commands = new Commands(() => deployment, {}, new AbortController().signal)
+  const body = JSON.stringify({ text: '中🙂"'.repeat(17000) })
+  const echoed = await commands.run(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], undefined, body)
+  expect(Buffer.byteLength(body)).toBeGreaterThan(128 * 1024)
+  expect(echoed).toBe(body)
+})

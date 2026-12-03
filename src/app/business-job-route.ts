@@ -1,4 +1,5 @@
-import { key, type Engine, type OutboundMessage, type Trigger } from '../core/index.ts'
+import { key, type Engine, type OutboundMessage, type ResultTable, type Trigger } from '../core/index.ts'
+import { FeishuReplyTooLarge } from '../sources/feishu-reply.ts'
 import { KV } from '../kv.ts'
 import { allowedSender } from '../policy.ts'
 import { BUSINESS_JOBS, businessRoot, refreshIntent, type BusinessJobs, type BusinessJobId } from './business-jobs.ts'
@@ -270,6 +271,7 @@ export class BusinessJobRoute {
     let runId: string
     let status: string
     let message: string
+    let table: ResultTable | undefined
     let timingMs: NonNullable<TaskDecisionRecord['jobResult']>['timingMs']
     let completedAt: string | undefined
     if (job === CPCA_JOB) {
@@ -289,7 +291,7 @@ export class BusinessJobRoute {
       if (status === 'preflight_passed') message += '。本次仅预检，未生成图片或正式发布。'
     } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
       const result = await this.host.queries.run(command, id, signal)
-      ;({ runId, status, message, timingMs, completedAt } = result)
+      ;({ runId, status, message, timingMs, completedAt, table } = result)
     } else {
       const result = await this.host.service.executeTrigger(trigger, command.job, signal)
       if (result.status === 'running') throw new Later('Business Job is still running')
@@ -305,8 +307,16 @@ export class BusinessJobRoute {
         jobResult: { runId, status, ...(timingMs && { timingMs }) },
         ...(record.explicitJob ? { explicitJob: { ...record.explicitJob, execution_status: outcomeStatus(status) } } : {}),
       } : undefined
+      const footer = `运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`
+      const text = `${message}\n${footer}`
+      try {
+        this.reply(trigger, job, text, true, table && { ...table, notes: `${table.notes}\n\n${footer}` })
+      } catch (error) {
+        if (!(error instanceof FeishuReplyTooLarge) || !result) throw error
+        store.set(entry, { ...result, resultDeliveryError: { reason: error.message, text } })
+        return
+      }
       if (result) store.set(entry, result)
-      this.reply(trigger, job, `${message}\n运行编号 ${runId}${result ? `\n\n${routeFooter(result)}` : ''}`, true)
     })
   }
 
@@ -315,8 +325,8 @@ export class BusinessJobRoute {
       !!allowedSender(this.host.store.settings(), trigger.actor)
   }
 
-  private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true): void {
+  private reply(trigger: Trigger, job: RegisteredJob, text: string, businessJobResult?: true, table?: ResultTable): void {
     if (trigger.channel) this.host.send({ id: key(job, trigger.id), channel: trigger.channel,
-      text, kind: 'reply', triggerId: trigger.id, ...(businessJobResult && { businessJobResult }) })
+      text, kind: 'reply', triggerId: trigger.id, ...(businessJobResult && { purpose: 'business-result' as const }), ...(table && trigger.channel.source === 'feishu' && { table }) })
   }
 }

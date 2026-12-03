@@ -68,8 +68,36 @@ export interface Executor {
   stop(ticket: Ticket, assignment: Assignment, reason: string): void
 }
 
+/** Structured result data supplied by a verified business query. */
+export interface ResultTable {
+  introduction: string
+  sections: { description: string; rows: { label: string; count: number; totalShare: string; knownShare: string }[] }[]
+  notes: string
+}
+
+/** The serialized Feishu API body saved with the Outbox receipt. */
+export interface FeishuReplyPayload {
+  msg_type: 'interactive' | 'post' | 'text'
+  content: string
+  reply_in_thread: true
+  uuid: string
+}
+
 /** A message for a Channel; `ticketId` names the Ticket it is for, when there is one. */
-export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string; triggerId?: string; result?: true; businessJobResult?: true }
+export interface OutboundMessage {
+  id: string
+  channel: ChannelRef
+  text: string
+  kind: 'acknowledgement' | 'reply' | 'notice'
+  ticketId?: string
+  triggerId?: string
+  result?: true
+  /** Compatibility with receipts queued before reply purposes were persisted. */
+  businessJobResult?: true
+  purpose?: 'answer' | 'result' | 'attention' | 'business-result'
+  table?: ResultTable
+  feishuReply?: FeishuReplyPayload
+}
 /** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */
 export type ReplyStatus = 'pending' | 'sent' | 'dropped'
 /** The messages queued for Channels; the Engine queues them inside its commands, and a sender delivers them later. */

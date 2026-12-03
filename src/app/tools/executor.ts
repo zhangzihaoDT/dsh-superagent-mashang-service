@@ -14,7 +14,7 @@ import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'followForContext'>
-  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'replyStatus' | 'atomic'>
   readonly sessions: Pick<Sessions, 'relay' | 'notify'>
   readonly resources: ResourceHost
   /** Controlled production jobs; nil in a deployment without a business repository. */
@@ -109,7 +109,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         human_action: z.string().trim().min(1).max(1000).nullish().describe('One concrete question for a person, also with state=progress; omit to keep the pending one, null to clear it.'),
         question_for_trigger_id: z.string().optional().describe('With human_action: the human message that raised the question, which is asked where that person wrote.'),
         pr_number: z.number().int().positive().nullish().describe(`The ticket's PR: its source PR, or one by ${host.github.deployment.github.login} from a branch named after this ticket (DSH_SUPERAGENT_NAME).`),
-        reply_text: z.string().trim().min(1).refine(text => wordCount(text) <= IM_WORDS, `At most ${IM_WORDS} words`).optional()
+        reply_text: z.string().trim().min(1).optional()
           .describe('The user-facing answer only, paired with reply_to_trigger_id. Keep internal evidence and execution notes in summary.'),
         reply_to_trigger_id: z.string().min(1).optional().describe('The explicit human question this report answers; never for ordinary progress.'),
       }).strict(),
@@ -119,6 +119,10 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         }
         const current = host.store.tickets.get(ticketId)
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
+        const target = args.reply_to_trigger_id && host.store.triggers.get(args.reply_to_trigger_id)
+        if (target && target.channel?.source !== 'feishu' && args.reply_text && wordCount(args.reply_text) > IM_WORDS) {
+          throw new Error(`At most ${IM_WORDS} words for an answer outside Feishu.`)
+        }
         const pull = args.pr_number != null ? await readPull(host.github, args.pr_number, signal) : undefined
         // Claim the PR, record the report, and queue the relay atomically so a rejected PR claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.
         return host.store.atomic(() => {
