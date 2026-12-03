@@ -19,6 +19,20 @@ export function isoTime(value: string): string {
   return Number.isFinite(time) ? new Date(time).toISOString() : value
 }
 
+export interface IdentityProvenance {
+  sourcePath: 'realtime_event' | 'group_history' | 'thread_history' | 'subscription_thread'
+  originalField: string
+  id: string
+  idType: 'open_id' | 'user_id' | 'union_id' | 'app_id' | 'unknown'
+  reportedIdType?: string
+  tenantKey?: string
+  identityNamespace?: string
+  evidenceLevel: 'platform_history' | 'connector_normalized'
+  senderId?: string
+  openBotId?: string
+  connector?: { appId: string; botId: string; version?: string }
+}
+
 /** One immutable event produced by a source. `text` and `meta` are untrusted external data. */
 export interface Trigger {
   id: string
@@ -26,6 +40,7 @@ export interface Trigger {
   /** Every thread the trigger belongs to; the first (`threads[0]`) is the primary thread that hosts its evaluation. */
   threads: ThreadRef[]
   actor: ActorRef
+  identityProvenance?: IdentityProvenance
   /** Source-declared: the event was written by a person rather than a bot, CI, or this agent. */
   human: boolean
   /** Source-declared: the sender addressed the agent, by mentioning it or in a direct message to it. */

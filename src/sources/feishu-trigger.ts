@@ -1,9 +1,25 @@
 /** Normalizes Feishu live events, chat history items, and topic replies into domain Triggers. */
 import { z } from 'zod'
-import { key, type ChannelRef, type Trigger } from '../core/index.ts'
+import { key, type ChannelRef, type IdentityProvenance, type Trigger } from '../core/index.ts'
 import type { FeishuMessage, FeishuRef } from './feishu-read.ts'
 
 export const SOURCE = 'feishu'
+const IdType = z.enum(['open_id', 'user_id', 'union_id', 'app_id'])
+type HistorySender = { id: string; id_type?: string | undefined; tenant_key?: string | undefined; open_bot_id?: string | undefined }
+
+export function historyIdentity(sender: HistorySender, sourcePath: IdentityProvenance['sourcePath']): IdentityProvenance {
+  const openBotId = sourcePath === 'subscription_thread' ? sender.open_bot_id : undefined
+  return {
+    sourcePath, originalField: openBotId === undefined ? 'sender.id' : 'sender.open_bot_id',
+    id: openBotId ?? sender.id,
+    idType: openBotId === undefined ? IdType.safeParse(sender.id_type).data ?? 'unknown' : 'unknown',
+    evidenceLevel: sourcePath === 'subscription_thread' ? 'connector_normalized' : 'platform_history',
+    senderId: sender.id,
+    ...(openBotId === undefined ? {} : { openBotId }),
+    ...(sender.id_type === undefined ? {} : { reportedIdType: sender.id_type }),
+    ...(sender.tenant_key === undefined ? {} : { tenantKey: sender.tenant_key }),
+  }
+}
 /** Constructs a Feishu reply channel address; records `direct` explicitly because both group and direct chat IDs start with `oc_`. */
 export const feishuChannel = (chatId: string, messageId: string, direct = false): ChannelRef =>
   ({ source: SOURCE, thread: `feishu:${chatId}`, address: { chatId, messageId, ...direct ? { direct: 'true' } : {} } })
@@ -61,7 +77,7 @@ export function feishuTime(value: string): string {
   return new Date(time).toISOString()
 }
 /** Converts a normalized Feishu event into a Trigger, returning undefined for messages sent by the bot itself. */
-export function feishuTrigger(input: unknown, botId: string, botAppId: string, botName?: string): Trigger | undefined {
+export function feishuTrigger(input: unknown, botId: string, botAppId: string, botName?: string, identityProvenance?: IdentityProvenance): Trigger | undefined {
   const event = EventSchema.parse(input)
   if (event.sender_id === botId || event.sender_id === botAppId) return
   const direct = event.chat_type === 'p2p'
@@ -84,7 +100,7 @@ export function feishuTrigger(input: unknown, botId: string, botAppId: string, b
   const taskDirectiveText = leadingBot ? directive.slice(leadingBot.length).trimStart() : undefined
   const thread = feishuThreadId(event.chat_id, event.root_id, event.message_id)
   return { id: feishuTriggerId(event.message_id), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
-    actor: { source: SOURCE, id: event.sender_id }, human: event.sender_type === 'user',
+    actor: { source: SOURCE, id: event.sender_id }, ...(identityProvenance ? { identityProvenance } : {}), human: event.sender_type === 'user',
     ...(direct ? { addressed: 'direct' as const } : mentioned ? { addressed: 'mention' as const } : {}),
     at: feishuTime(event.create_time), text: withMentionNames(visibleText, event.mentions),
     channel: feishuChannel(event.chat_id, event.message_id, direct), ...(event.message_app_link ? { url: event.message_app_link } : {}),
@@ -107,7 +123,7 @@ export const HistoricalMessageSchema = z.looseObject({
   message_id: z.string(), chat_id: z.string(), create_time: z.string(),
   root_id: z.string().optional(), parent_id: z.string().optional(), thread_id: z.string().optional(),
   deleted: z.boolean().optional(), msg_type: z.string().optional(), message_app_link: z.string().optional(),
-  sender: z.looseObject({ id: z.string().default(''), sender_type: z.string() }),
+  sender: z.looseObject({ id: z.string().default(''), sender_type: z.string(), id_type: z.string().optional().catch(undefined), tenant_key: z.string().optional().catch(undefined) }),
   body: z.looseObject({ content: z.string() }).optional(),
   mentions: z.array(z.looseObject({ id: z.string(), key: z.string().optional(), name: z.string().optional() })).optional(),
 })
@@ -133,9 +149,9 @@ export function historyEvent(message: HistoricalMessage, chatId: string, direct:
  * Adapts a topic-page message into the live-event schema, falling back to `root` when Feishu omits `root_id` on replies;
  * an app's message carries its bot's `open_bot_id`, and a deleted message may have no content.
  */
-export function topicEvent(message: FeishuMessage, chatId: string, direct: boolean, root: string): unknown {
-  return { message_id: message.message_id, chat_id: chatId, chat_type: direct ? 'p2p' : 'group', create_time: message.create_time,
+export function topicEvent(message: FeishuMessage, chatId: string, direct: boolean, root: string) {
+  return { identity: historyIdentity(message.sender, 'subscription_thread'), event: { message_id: message.message_id, chat_id: chatId, chat_type: direct ? 'p2p' : 'group', create_time: message.create_time,
     sender_id: message.sender.open_bot_id ?? message.sender.id, sender_type: message.sender.sender_type === 'user' ? 'user' : 'bot',
     content: message.content ?? '', msg_type: message.msg_type, mentions: message.mentions ?? [], parent_id: message.parent_id, thread_id: message.thread_id,
-    root_id: message.root_id ?? (message.message_id === root ? undefined : root), message_app_link: message.message_app_link }
+    root_id: message.root_id ?? (message.message_id === root ? undefined : root), message_app_link: message.message_app_link } }
 }

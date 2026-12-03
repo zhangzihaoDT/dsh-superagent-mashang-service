@@ -386,6 +386,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/github-read.ts` | CI snapshots, repository reads, the `github/` resources, and `githubThreadContext`: an Issue's or pull request's conversation by page |
 | `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
 | `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
+| `src/sources/feishu-evidence.ts` | Redacted Feishu event provenance for local identity auditing |
 | `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
 | `src/sources/feishu-channel.ts`, `src/sources/feishu-reply.ts` | Feishu topic replies, payload selection, budget checks and format downgrade |
 | `src/sources/feishu-read.ts` | The `feishu/` reads of a Trigger's message, its root, parent and topic, and `feishuThreadContext`, which gives them to assessments with their images |
@@ -428,6 +429,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/feishu-explicit-body.spec.ts` | Feishu author-body extraction, attachment isolation and quoted/forwarded command rejection |
 | `tests/explicit-job.spec.ts` | Structured explicit Job command parsing, JSON boundaries, and ambiguous input |
 | `tests/service-query-receipt.spec.ts` | Synthetic Service Receipt validation and partial-success result rendering without production data |
+| `tests/feishu-evidence.spec.ts` | Redacted event evidence, identity provenance and legacy Store compatibility |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
 | `tests/feishu-reply.spec.ts` | Rich reply encoding, size budgets, downgrade and restart |
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |

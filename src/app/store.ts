@@ -8,6 +8,7 @@ import { KV, type Family, type Key } from '../kv.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
 import { Versions } from './versions.ts'
+import type { FeishuEventEvidence } from '../sources/feishu-evidence.ts'
 import { storeReads } from './store-read.ts'
 
 /** A Trigger's position on its thread timeline, ordered by timestamp and then `id` as tie-breaker. */
@@ -70,6 +71,12 @@ export class Store implements Repositories {
         this.atomic(() => {
           this.db.exec(`
             CREATE TABLE IF NOT EXISTS trigger (id TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS feishu_event_evidence (
+              message_id TEXT NOT NULL, trigger_id TEXT NOT NULL, chat_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+              source_path TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (trigger_id, message_id));
+            CREATE INDEX IF NOT EXISTS feishu_evidence_message ON feishu_event_evidence(message_id);
+            CREATE INDEX IF NOT EXISTS feishu_evidence_chat ON feishu_event_evidence(chat_id);
+            CREATE INDEX IF NOT EXISTS feishu_evidence_actor ON feishu_event_evidence(actor_id);
             CREATE TABLE IF NOT EXISTS disposition (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS thread (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ticket (id TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -98,6 +105,12 @@ export class Store implements Repositories {
       this.db.close()
       throw error
     }
+  }
+  archiveFeishuEvent(evidence: FeishuEventEvidence): void {
+    this.db.prepare(`INSERT INTO feishu_event_evidence
+      (message_id, trigger_id, chat_id, actor_id, source_path, value) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(trigger_id, message_id) DO NOTHING`).run(evidence.messageId, evidence.triggerId,
+      evidence.chatId, evidence.actorId, evidence.sourcePath, JSON.stringify(evidence))
   }
   /** Reconciles generated working-set columns and indexes when opening databases created by earlier versions. */
   private addColumns(): void {

@@ -8,8 +8,9 @@ import { feishuChatLink } from './feishu-channel.ts'
 import type { FeishuBot } from '../deployment.ts'
 import { validItems, type Tally } from '../infra/commands.ts'
 import { readFeishu, type FeishuRef } from './feishu-read.ts'
-import { feishuRef, feishuTime, feishuTrigger, HistoricalMessageSchema, historyEvent, HistoryPageSchema, SOURCE, topicEvent }
+import { feishuRef, feishuTime, feishuTrigger, HistoricalMessageSchema, historyEvent, historyIdentity, HistoryPageSchema, SOURCE, topicEvent }
   from './feishu-trigger.ts'
+import { feishuEventEvidence, realtimeIdentity } from './feishu-evidence.ts'
 import { health, type SourceContext } from './host.ts'
 import { KV } from '../kv.ts'
 import { cursorAt, POLL_HORIZON_MS, polled, pollThreads as pollEach } from './poll.ts'
@@ -84,10 +85,21 @@ async function consume(ctx: SourceContext, signal: AbortSignal): Promise<void> {
     } else if (/WARN|drop|error/.test(line)) ctx.report('feishu', { state: 'error', detail: diagnostic })
   })
   stdout.on('line', (line: string) => {
+    const receivedAt = new Date().toISOString()
     chain = chain.then(async () => {
       if (line.length > 1_048_576) throw new Error('Feishu event exceeds 1 MiB')
-      const { botId, appId, name } = bot(ctx)
-      const trigger = feishuTrigger(JSON.parse(line), botId, appId, name)
+      const connector = bot(ctx)
+      let parsed: unknown
+      try { parsed = JSON.parse(line) }
+      catch { throw new Error('Feishu consumer returned invalid JSON') }
+      const evidence = enabled(ctx) ? feishuEventEvidence(parsed, connector, receivedAt) : undefined
+      if (evidence) {
+        try { ctx.archiveFeishuEvent?.(evidence) }
+        catch { ctx.report('feishu', { state: 'error', detail: 'Feishu event evidence could not be stored' }) }
+      }
+      const trigger = feishuTrigger(parsed, connector.botId, connector.appId, connector.name,
+        typeof (parsed as { sender_id?: unknown } | null)?.sender_id === 'string'
+          ? realtimeIdentity((parsed as { sender_id: string }).sender_id, connector) : undefined)
       // Events already read when the Source is disabled are dropped; the consumer stops shortly after.
       if (!trigger || !enabled(ctx)) return
       const chats = ctx.state.get(KV.feishu.chats) ?? {}
@@ -186,7 +198,8 @@ export async function backfillChat(ctx: SourceContext, chatId: string, direct: b
         const at = feishuTime(message.create_time)
         if (message.thread_id && !(Date.parse(topics[message.thread_id] ?? '') >= Date.parse(at))) topics[message.thread_id] = at
         const { botId, appId, name } = bot(ctx)
-        const trigger = feishuTrigger(historyEvent(message, chatId, direct), botId, appId, name)
+        const identity = historyIdentity(message.sender, kind === 'chat' ? 'group_history' : 'thread_history')
+        const trigger = feishuTrigger(historyEvent(message, chatId, direct), botId, appId, name, identity)
         if (trigger) await receive(ctx, trigger)
       }
       const stuck = result.has_more && (!result.page_token || pages.has(result.page_token))
@@ -255,7 +268,8 @@ async function pollThread(ctx: SourceContext, thread: Thread, signal?: AbortSign
     const { botId, appId, name } = bot(ctx)
     for (const message of result.messages.filter(item => !known.has(item.message_id) && !item.deleted).reverse()) {
       if (signal?.aborted) return
-      const trigger = feishuTrigger(topicEvent(message, ref.chatId, direct, root), botId, appId, name)
+      const { event, identity } = topicEvent(message, ref.chatId, direct, root)
+      const trigger = feishuTrigger(event, botId, appId, name, identity)
       // Ignore messages older than the thread subscription on initial poll.
       if (!trigger || (!initialized && Date.parse(trigger.at) < since)) continue
       await receive(ctx, trigger)
