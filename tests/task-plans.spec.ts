@@ -10,6 +10,7 @@ import { BusinessJobRoute } from '../src/app/business-job-route.ts'
 import { GO_USAGE_ENDPOINT, LUNA_DECISION, SYSTEM_ONE_ENDPOINT } from '../src/app/luna-decision.ts'
 import { routeChoices, type RouteChoice } from '../src/app/task-plans.ts'
 import { key } from '../src/core/index.ts'
+import { CPCA_REFRESH } from '../src/app/managed-projects.ts'
 import { KV } from '../src/kv.ts'
 import { feishu, MEMBER, startRuntime } from './fixtures/host.ts'
 
@@ -140,6 +141,60 @@ describe('unified decision paths', () => {
       expect(host.candidates()).toEqual([])
       expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ outcome: 'clarification', fallback: 'http_503' })
       expect(host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))?.text).toContain('公众号原文链接')
+    } finally { await host.stop() }
+  })
+
+  it('reports an archived month-end audit without claiming the weekly edition advanced', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing')
+    const now = new Date().toISOString()
+    run.mockResolvedValueOnce({
+      job: 'cpca-weekly-briefing', run_id: 'month-audit', requested_by: 'operator', params: { mode: 'refresh', date: 'latest' },
+      status: 'no_new_data', started_at: now, finished_at: now,
+      steps: [{
+        run_id: 'data-audit', parent_run_id: 'month-audit', project: 'mashang-data', capability: CPCA_REFRESH,
+        status: 'no_new_data', started_at: now,
+        receipt: { capability_id: CPCA_REFRESH, status: 'no_new_data', edition_before: '2026-11-22', edition_after: '2026-11-22',
+          latest_edition: '2026-11-22', data_through: '2026-11-22', edition_count: 108,
+          archived_month_ends: ['2026-11-30'], latest_dataset_period: '2026-11-30', deferred_month_ends: [], error: null },
+      }],
+    } as never)
+    try {
+      const trigger = feishu('month-audit', '更新 CPCA 数据', { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(run).toHaveBeenCalledOnce()
+      const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
+      expect(reply?.text).toContain('周度 2026-11-22')
+      expect(reply?.text).toContain('已归档月末数据 2026-11-30')
+      expect(reply?.text).toContain('周度数据未变化')
+      expect(reply?.text).not.toContain('数据已是最新')
+      expect(reply?.text).not.toContain('数据已更新，最新周度期次未变化')
+    } finally { await host.stop() }
+  })
+
+  it('keeps reporting the archived month-end data on a repeat refresh', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing')
+    const now = new Date().toISOString()
+    run.mockResolvedValueOnce({
+      job: 'cpca-weekly-briefing', run_id: 'month-repeat', requested_by: 'operator', params: { mode: 'refresh', date: 'latest' },
+      status: 'no_new_data', started_at: now, finished_at: now,
+      steps: [{
+        run_id: 'data-repeat', parent_run_id: 'month-repeat', project: 'mashang-data', capability: CPCA_REFRESH,
+        status: 'no_new_data', started_at: now,
+        receipt: { capability_id: CPCA_REFRESH, status: 'no_new_data', edition_before: '2026-11-22', edition_after: '2026-11-22',
+          latest_edition: '2026-11-22', data_through: '2026-11-22', edition_count: 108,
+          archived_month_ends: [], latest_dataset_period: '2026-11-30', deferred_month_ends: [], error: null },
+      }],
+    } as never)
+    try {
+      const trigger = feishu('month-repeat', '更新 CPCA 数据', { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
+      expect(reply?.text).toContain('周度 2026-11-22')
+      expect(reply?.text).toContain('数据集最新至 2026-11-30')
+      expect(reply?.text).toContain('周度数据未变化')
+      expect(reply?.text).not.toContain('数据已是最新')
     } finally { await host.stop() }
   })
 

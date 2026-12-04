@@ -6,6 +6,8 @@
   "properties": {
     "capability_id": {"const": "mashang-data.cpca.refresh"},
     "deferred_month_ends": {"type": "array", "items": {"type": "string", "format": "date"}, "uniqueItems": true},
+    "archived_month_ends": {"type": "array", "items": {"type": "string", "format": "date"}, "uniqueItems": true},
+    "latest_dataset_period": {"type": ["string", "null"], "format": "date"},
     "official_check": {
       "type": "object",
       "required": ["list_url", "pages", "checked_at", "anchor_article_id", "latest_listed_period_end"],

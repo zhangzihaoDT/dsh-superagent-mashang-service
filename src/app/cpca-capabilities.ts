@@ -68,6 +68,9 @@ export interface DataReceipt extends Receipt {
   input_source?: { source_type: string; url: string | null; title: string | null; published_at: string | null }
   input_file?: { name: string; size_bytes: number; sha256: string } | null
   input_edition?: { period_end: string; period_kind: 'month_to_date' | 'month' } | null
+  deferred_month_ends?: string[]
+  archived_month_ends?: string[]
+  latest_dataset_period?: string | null
   conflicts?: unknown[]
 }
 export type Article = MarkdownArtifact & { source_url: string; producer_run_id: string }
@@ -156,7 +159,9 @@ export function assertDataReceipt(receipt: DataReceipt, article?: Article, sourc
     input_file.name !== basename(article.path) || input_file.size_bytes !== article.size_bytes || input_file.sha256 !== article.sha256 ||
     input_source?.source_type !== 'wechat' || input_source.url !== article.source_url || input_source.title !== source.title ||
     input_source.published_at !== source.published_at ||
-    (edition_before < edition_after && (input_edition.period_end !== edition_after || input_edition.period_kind !== 'month_to_date')))) {
+    (edition_before < edition_after && (input_edition.period_end !== edition_after ||
+      (input_edition.period_kind !== 'month_to_date' &&
+        !(input_edition.period_kind === 'month' && /车市扫描/.test(source.title ?? ''))))))) {
     throw new Error('Data 摄入回执与已校验的 Knbase 原文或期次不一致')
   }
 }

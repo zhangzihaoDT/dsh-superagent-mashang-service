@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
+import { assertDataReceipt } from '../src/app/cpca-capabilities.ts'
 import { cpcaIntent, standaloneText } from '../src/app/cpca-intent.ts'
 import { CPCA_EXPORT, CPCA_INGEST, CPCA_POSTER, CPCA_REFRESH, CPCA_STANDARD, KNBASE_RESOLVE, managedProjects } from '../src/app/managed-projects.ts'
 import { feishu, startRuntime } from './fixtures/host.ts'
@@ -105,7 +106,7 @@ function resolveArticle(args: string[], variant = 'ok') {
 }
 
 function dataChild(h: ReturnType<typeof fixture>, args: string[], status: 'updated' | 'no_new_data' | 'failed' | 'timeout',
-  variant?: 'wrong_export' | 'wrong_input' | 'historical') {
+  variant?: 'wrong_export' | 'wrong_input' | 'historical' | 'month_audit') {
   const ingest = basename(args[0]!) === 'cpca_ingest.py'
   const conflicts = status === 'failed' && ingest ? [{ article_type: 'weekly_market_scan', period_end: date, source_url: articleUrl,
     differences: [{ metric: 'passenger_retail', field: 'value', incoming: 98.4, canonical: 99.4 }] }] : []
@@ -127,7 +128,8 @@ function dataChild(h: ReturnType<typeof fixture>, args: string[], status: 'updat
       input_edition: { article_type: 'weekly_market_scan', period_start: start, period_end: variant === 'historical' ? '2026-11-15' : date,
         period_kind: 'month_to_date', article_start: '2026-11-16', article_end: date },
     } : { official_check: { list_url: officialUrl, pages: [{ url: officialUrl, sha256: sha('page'), article_count: 20 }],
-      checked_at: timestamp, anchor_article_id: '4396', latest_listed_period_end: date }, deferred_month_ends: [] }),
+      checked_at: timestamp, anchor_article_id: '4396', latest_listed_period_end: date }, deferred_month_ends: [],
+      ...(variant === 'month_audit' && { archived_month_ends: ['2026-11-30'], latest_dataset_period: '2026-11-30' }) }),
   }, status === 'timeout' ? 124 : status === 'failed' ? 1 : 0)
 }
 
@@ -264,6 +266,35 @@ it.each([
   if (calls === 4) expect(h.command.mock.calls.at(-1)?.[1]).toContain('mode=dry-run')
   if (status === 'failed') expect(result.steps.at(-1)?.receipt).toHaveProperty('conflicts.0.differences.0.incoming', 98.4)
   expect(h.command).toHaveBeenCalledTimes(calls)
+})
+
+it('keeps a non-weekly month-end audit from official refresh without advancing or preflighting', async () => {
+  const h = fixture()
+  h.command.mockImplementationOnce(async (_program, args) => dataChild(h, args, 'no_new_data', 'month_audit'))
+  const result = await h.job.run(refresh, 'month-audit', 'operator', signal)
+  expect(result.status).toBe('no_new_data')
+  const step = result.steps.find(item => item.capability === CPCA_REFRESH)
+  expect(step?.receipt).toMatchObject({ status: 'no_new_data', edition_before: date, edition_after: date,
+    archived_month_ends: ['2026-11-30'], latest_dataset_period: '2026-11-30' })
+  expect(h.command).toHaveBeenCalledOnce()
+})
+
+it('accepts a month-end 车市扫描 ingest that advances to the month end', () => {
+  const article = { path: '/tmp/article.md', size_bytes: 1, sha256: 'a'.repeat(64), source_url: articleUrl, producer_run_id: 'knbase' }
+  const source = { title: '【周度分析】车市扫描(20261123-1130)', published_at: timestamp }
+  const receipt = {
+    capability_id: CPCA_INGEST, schema_version: '1.0', request_id: 'month-ingest', status: 'updated',
+    edition_before: '2026-11-22', edition_after: '2026-11-30', latest_edition: '2026-11-30', data_through: '2026-11-30',
+    source: { publisher: 'CPCA', origin: 'wechat', article_id: null, title: source.title, url: articleUrl,
+      published_at: timestamp, published_date: '2026-12-03' },
+    edition_count: 140, canonical_export_path: CPCA_EXPORT, sha256: 'b'.repeat(64),
+    input_source: { source_type: 'wechat', url: articleUrl, title: source.title, published_at: timestamp },
+    input_file: { name: 'article.md', size_bytes: 1, sha256: article.sha256 },
+    input_edition: { article_type: 'weekly_market_scan', period_start: '2026-11-01', period_end: '2026-11-30',
+      period_kind: 'month', article_start: '2026-11-23', article_end: '2026-11-30' },
+    conflicts: [],
+  }
+  expect(() => assertDataReceipt(receipt as never, article as never, source as never)).not.toThrow()
 })
 
 it.each([true, false])('resumes an interrupted update only when a verified Data receipt exists (%s)', async known => {

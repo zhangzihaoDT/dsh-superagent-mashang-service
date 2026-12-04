@@ -158,7 +158,7 @@ The worker reports the user-visible result and the actual latest data time. It m
 1. Knbase 固定参数为 `--managed --url <URL> --output-dir <独占目录> --request-id <子任务 ID> --timeout-seconds 120`，宿主下发 `KNBASE_ARTIFACT_ROOT`。DSH 对单行 JSON、v1 Schema、退出码、关联编号及微信来源执行校验，再核对 Markdown 常规文件路径、UTF-8、首部元数据、大小和 SHA-256。摄入上限为 8 MiB。
 2. Data 两个入口都接收 `--request-id <子任务 ID> --timeout-seconds 300`。摄入附加 `--input-md <绝对路径> --source-type wechat --source-url <最终响应 URL>`。DSH 对单行回执、Schema、退出码和关联编号做校验。摄入成功回执还须证实读取的文件名、字节数、摘要、来源和期次。离线 Schema 随构建提供。 [Knbase v1](../contracts/resolve-url.v1.schema.json) · [Refresh v1](../contracts/cpca-refresh.v1.schema.json) · [Ingest v1](../contracts/cpca-ingest.v1.schema.json)
 3. 两条更新路径使用 Data 已发布的 `exports/cpca/briefing.v1.json`。DSH 用回执核对原始字节 SHA-256、最新期次、数据截止日与总期数，并对只读快照执行标准表和逐期 JSON 的交叉校验。通过 `MASHANG_DATA_CPCA_BRIEFING` 和显式 `date` 把快照交给 Service。Service 调用前后再核对出口、标准表与快照指纹。DSH 核对 Service 返回的数据源、数据版本和简报对应的完整业务期次对象。
-4. `no_new_data` 和 `no_new_edition` 默认结束。请求条件预检时，继续校验现有最新期并执行 `mode=dry-run`。解析失败、冲突、超时、回执或产物不一致均阻断后续步骤。条件预检与 `redraw=preview` 分别表达更新后预检和重绘预检，参数互斥。
+4. `no_new_data` 和 `no_new_edition` 默认结束。请求条件预检时，继续校验现有最新期并执行 `mode=dry-run`。《车市扫描》月末文章同时作为月度收盘和当月最后一个周度快照，会推进周度 Canonical Export；非《车市扫描》的纯月末审计才只归档、不推进出口，并在 `archived_month_ends` 标注。解析失败、冲突、超时、回执或产物不一致均阻断后续步骤。条件预检与 `redraw=preview` 分别表达更新后预检和重绘预检，参数互斥。
 
 ### 任务审计与人工验收
 

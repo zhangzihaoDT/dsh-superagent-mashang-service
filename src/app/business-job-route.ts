@@ -297,9 +297,18 @@ export class BusinessJobRoute {
       const data = record.steps.find(step => step.capability === CPCA_INGEST || step.capability === CPCA_REFRESH)?.receipt
       const count = data && 'edition_count' in data ? data.edition_count : undefined
       const edition = record.export?.edition ?? (data && 'latest_edition' in data ? data.latest_edition : undefined)
+      const archived = data && 'archived_month_ends' in data && Array.isArray(data.archived_month_ends)
+        ? data.archived_month_ends.filter((value): value is string => typeof value === 'string') : []
+      const latestDataset = data && 'latest_dataset_period' in data && typeof data.latest_dataset_period === 'string'
+        ? data.latest_dataset_period : undefined
+      const monthAhead = !!latestDataset && !!edition && latestDataset > edition
+      const monthNote = archived.length ? `已归档月末数据 ${archived.join('、')} · `
+        : monthAhead ? `数据集最新至 ${latestDataset} · ` : ''
       const updated = data && 'status' in data && (data.status === 'no_new_data' || data.status === 'updated') && status === 'preflight_passed'
         ? `${statuses[data.status]} · ` : ''
-      message = `${CPCA_JOB_SPEC.label}${edition ? `（${edition}${count ? `，${count} 期` : ''}）` : ''} · ${updated}${statuses[status] ?? status}`
+      const statusLabel = (archived.length || monthAhead) && status === 'no_new_data' ? '周度数据未变化' : statuses[status] ?? status
+      const editionLabel = (archived.length || monthAhead) && edition ? `周度 ${edition}` : edition
+      message = `${CPCA_JOB_SPEC.label}${edition ? `（${editionLabel}${count ? `，${count} 期` : ''}）` : ''} · ${monthNote}${updated}${statusLabel}`
       if (status === 'preflight_passed') message += '。本次仅预检，未生成图片或正式发布。'
     } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
       const result = await this.host.queries.run(command, id, signal)
