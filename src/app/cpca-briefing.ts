@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { lock } from 'proper-lockfile'
 import { key } from '../core/ids.ts'
+import type { StructuredResultTable } from '../core/index.ts'
 import { readJson, writeJson } from './business-jobs.ts'
 import { assertDataReceipt, dataReceipt, digest, readArticle, readManagedFile as fileWithin, resolveReceipt,
   verifyArticle, type Article, type DataReceipt, type ResolveReceipt } from './cpca-capabilities.ts'
@@ -86,6 +87,8 @@ interface CpcaRun extends Record<string, unknown> {
     redraw_id: string; recorded_at: string }
   approval?: { decision: 'approve' | 'reject'; reference: string; note: string; candidate_sha256: string; recorded_at: string }
   delivery?: DeliveryReceipt
+  preflight_table?: Omit<StructuredResultTable, 'introduction'>
+  prepared_briefing?: { path: string; sha256: string }
   rendering_layout?: { path: string; sha256: string }
   article?: Article
   export?: ExportReceipt
@@ -104,11 +107,31 @@ interface ServiceResult {
 }
 interface Briefing {
   business?: { edition?: string }
-  layout?: object
+  layout?: {
+    sections?: { label: string; period_text: string; metrics: Partial<Record<
+      'passenger_retail' | 'nev_retail', { value_text?: string | null; yoy_text?: string | null }
+    >> }[]
+    footer?: string[]
+  }
   export?: ExportVersion & { path: string }
   execution?: { acceptance_status?: string; review_method?: string; review_note?: string; image_sha256?: string;
     review_service_run_id?: string; review_dsh_child_run_id?: string;
     requested_model?: string; prompt_version?: string; reference_version?: string }
+}
+
+function preflightTable(layout: Briefing['layout']): CpcaRun['preflight_table'] {
+  if (!layout?.sections?.length) return
+  return {
+    columns: ['统计区间', '乘用车零售（万辆 / 同比）', '新能源零售（万辆 / 同比）'],
+    rows: layout.sections.map(row => [
+      `${row.label} · ${row.period_text}`,
+      ...(['passenger_retail', 'nev_retail'] as const).map(key => {
+        const metric = row.metrics[key]
+        return metric ? `${metric.value_text ?? '—'} / ${metric.yoy_text ?? '—'}` : '—'
+      }),
+    ]),
+    notes: layout.footer ?? [],
+  }
 }
 
 type Release = { action: 'render'; reference: string; sha256: string }
@@ -248,6 +271,11 @@ export class CpcaBriefing {
         if (receipt.path !== join(dataRoot, CPCA_EXPORT) || digest(await fileWithin(receipt.path, dataRoot)) !== receipt.sha256 ||
           digest(await fileWithin(join(dataRoot, CPCA_STANDARD), dataRoot)) !== receipt.source.standard_dataset_sha256 ||
           receipt.edition !== receipt.latest_edition) throw new Error('当前正式 Canonical 基线已变化，须重新预检和授权')
+        const prepared = record.prepared_briefing
+        if (!prepared || prepared.path !== join(dirname(snapshot), 'prepared-briefing.json') ||
+          digest(await fileWithin(prepared.path, artifactRoot)) !== prepared.sha256) {
+          throw new Error('绘图前须重新预检并锁定简报数据')
+        }
         record.render_authorization = { reference: release.reference, export_sha256: receipt.sha256, edition: receipt.edition,
           model, max_requests: 1, redraw_id: key(runId, 'explicit-paid-redraw'), recorded_at: started }
       } else if (release.action === 'review') {
@@ -274,10 +302,14 @@ export class CpcaBriefing {
         if (release.action === 'render') {
           await verifyCapability(root, 'jobs/cli.py')
           const redraw = record.render_authorization!.redraw_id
+          const prepared = record.prepared_briefing!
+          const briefing = JSON.parse((await fileWithin(prepared.path, artifactRoot)).toString()) as Briefing
+          if (!briefing.layout) throw new StepFailure('validation_failed', '锁定的预检简报缺少排版')
           entry.timeout_ms = 260_000
           const child = await this.command(python, ['-B', '-m', 'jobs.cli', '--job', CPCA_POSTER,
             '--job-param', 'mode=render', '--job-param', `date=${receipt.edition}`, '--job-param', `redraw=${redraw}`, '--format', 'json'],
-          { cwd: root, env, signal, timeout: entry.timeout_ms })
+          { cwd: root, env: { ...env, DSH_CPCA_PREPARED_BRIEFING: prepared.path,
+            DSH_CPCA_PREPARED_SHA256: prepared.sha256 }, signal, timeout: entry.timeout_ms })
           entry.exit_code = child.exitCode
           const output = entry.receipt = JSON.parse(child.stdout) as ServiceResult
           this.correlateService(entry, output.summary_json, true)
@@ -288,6 +320,9 @@ export class CpcaBriefing {
           }
           const status = await this.consume(record, output, snapshot, child.exitCode)
           if (status !== 'pending_review') throw new StepFailure('poster_failed', '显式重绘需要返回本次待审核产物')
+          if (record.rendering_layout?.sha256 !== editionHash(briefing.layout)) {
+            throw new StepFailure('validation_failed', '绘图排版与锁定的预检简报不一致')
+          }
           entry.path = record.review?.candidate_path
           entry.status = record.status = status
         } else if (release.action === 'review') {
@@ -564,9 +599,11 @@ export class CpcaBriefing {
             await verifyCapability(serviceRoot, 'jobs/cli.py')
             entry.input_run_id = record.steps.at(-2)?.run_id
             entry.timeout_ms = 260_000
+            const preparedPath = join(dirname(pinned), 'prepared-briefing.json')
             const result = await this.command(join(serviceRoot, service.runtime), ['-B', '-m', 'jobs.cli', '--job', posterJob,
               '--job-param', `date=${receipt.edition}`, '--job-param', 'mode=dry-run', '--format', 'json'],
-            { cwd: serviceRoot, env: { ...env, MASHANG_DATA_CPCA_BRIEFING: pinned, DSH_CPCA_CHILD_RUN_ID: entry.run_id }, signal, timeout: entry.timeout_ms })
+            { cwd: serviceRoot, env: { ...env, MASHANG_DATA_CPCA_BRIEFING: pinned, DSH_CPCA_CHILD_RUN_ID: entry.run_id,
+              DSH_CPCA_PREPARED_BRIEFING: params.redraw === 'preview' ? preparedPath : undefined }, signal, timeout: entry.timeout_ms })
             entry.exit_code = result.exitCode
             const output = entry.receipt = JSON.parse(result.stdout) as ServiceResult
             this.correlateService(entry, output.summary_json, false)
@@ -574,6 +611,16 @@ export class CpcaBriefing {
             const outcome = output.summary_json?.result
             record.service_outcome = outcome?.outcome
             const status = await this.consume(record, output, pinned, result.exitCode)
+            if (params.redraw === 'preview') {
+              const bytes = await fileWithin(preparedPath, artifactRoot)
+              const briefing = JSON.parse(bytes.toString()) as Briefing
+              const execution = assertBriefing(briefing, receipt, pinned)
+              if (!briefing.layout || execution.acceptance_status !== 'preflight_passed') {
+                throw new StepFailure('validation_failed', '预检简报缺少可绘制的排版')
+              }
+              record.preflight_table = preflightTable(briefing.layout)
+              record.prepared_briefing = { path: preparedPath, sha256: digest(bytes) }
+            }
             entry.status = status
             entry.path = record.artifacts?.['poster.png'] ?? record.review?.candidate_path ?? output.summary_json?.artifacts?.json
             return status
@@ -642,6 +689,7 @@ export class CpcaBriefing {
     }
     const briefing = JSON.parse((await fileWithin(summary.artifacts.json, root)).toString()) as Briefing
     assertBriefing(briefing, receipt, pinned)
+    record.preflight_table = preflightTable(briefing.layout)
     return 'preflight_passed'
   }
 
@@ -657,6 +705,7 @@ export class CpcaBriefing {
       (record.review && record.review.candidate_sha256 !== execution.image_sha256)) {
       throw new StepFailure('validation_failed', '正式图与人工验收记录不一致')
     }
+    record.preflight_table = preflightTable(briefing.layout)
     return { 'briefing.json': json, 'poster.png': png }
   }
 

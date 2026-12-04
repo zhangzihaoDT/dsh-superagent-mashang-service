@@ -309,9 +309,12 @@ export class BusinessJobRoute {
       const statusLabel = (archived.length || monthAhead) && status === 'no_new_data' ? '周度数据未变化' : statuses[status] ?? status
       const editionLabel = (archived.length || monthAhead) && edition ? `周度 ${edition}` : edition
       message = `${CPCA_JOB_SPEC.label}${edition ? `（${editionLabel}${count ? `，${count} 期` : ''}）` : ''} · ${monthNote}${updated}${statusLabel}`
-      if (status === 'preflight_passed') message += command.job === CPCA_JOB && command.params.redraw === 'preview'
-        ? '。已记录重绘预检；图片生成需操作员单次授权。'
-        : '。本次仅预检，未生成图片或正式发布。'
+      if (status === 'preflight_passed') {
+        message += command.params.redraw === 'preview'
+          ? `。${record.preflight_table ? '请核对下方数据，' : ''}图片生成需操作员单次授权。`
+          : '。本次仅预检，未生成图片或正式发布。'
+        if (record.preflight_table) table = { ...record.preflight_table, introduction: message }
+      }
     } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
       const result = await this.host.queries.run(command, id, signal)
       ;({ runId, status, message, timingMs, completedAt, table } = result)

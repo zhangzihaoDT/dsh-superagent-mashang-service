@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { key } from '../src/core/index.ts'
 import { CpcaBriefing } from '../src/app/cpca-briefing.ts'
 import { assertDataReceipt } from '../src/app/cpca-capabilities.ts'
 import { cpcaIntent, standaloneText } from '../src/app/cpca-intent.ts'
-import { CPCA_EXPORT, CPCA_INGEST, CPCA_POSTER, CPCA_REFRESH, CPCA_STANDARD, KNBASE_RESOLVE, managedProjects } from '../src/app/managed-projects.ts'
+import { CPCA_EXPORT, CPCA_INGEST, CPCA_JOB, CPCA_POSTER, CPCA_REFRESH, CPCA_STANDARD, KNBASE_RESOLVE, managedProjects } from '../src/app/managed-projects.ts'
 import { feishu, startRuntime } from './fixtures/host.ts'
 import { feishuTrigger } from '../src/sources/feishu-trigger.ts'
 
@@ -24,6 +25,21 @@ const write = (path: string, value: unknown) => {
   writeFileSync(path, JSON.stringify(value))
 }
 afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks() })
+
+const posterLayout = {
+  sections: [{
+    label: '当年累计', period_text: '1月1日-11月22日', metrics: {
+      passenger_retail: { value_text: '1,596.2', yoy_text: '-20%' },
+      nev_retail: { value_text: '957.0', yoy_text: null },
+    },
+  }],
+  footer: ['数据来源：乘联会（CPCA）｜单位：万辆。'],
+}
+const preflightTable = {
+  columns: ['统计区间', '乘用车零售（万辆 / 同比）', '新能源零售（万辆 / 同比）'],
+  rows: [['当年累计 · 1月1日-11月22日', '1,596.2 / -20%', '957.0 / —']],
+  notes: posterLayout.footer,
+}
 
 function fixture() {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), 'cpca-job-test-')))
@@ -58,7 +74,7 @@ function fixture() {
   const reviewJson = join(review, 'briefing.json')
   const execution = { requested_model: 'opencode/gemini-nano-banana-2.1', prompt_version: 'V1.1', reference_version: '2026-10-31' }
   const writeBriefing = (path: string, snapshot: string, details = {}) =>
-    write(path, { business, export: { ...version, path: snapshot }, layout: { edition: date }, execution: { ...execution, ...details } })
+    write(path, { business, export: { ...version, path: snapshot }, layout: posterLayout, execution: { ...execution, ...details } })
   const validation = { stdout: '  cross-check: standard_dataset.csv + period JSON\n', exitCode: 0 }
   const serviceResult = (snapshot: string, outcome = 'preflight_passed', details = {}, status = 'ok', exitCode = 0) => ({
     stdout: JSON.stringify({ job_id: CPCA_POSTER, status, returncode: exitCode,
@@ -70,6 +86,8 @@ function fixture() {
       if (options.cwd === data) return validation
       const snapshot = options.env.MASHANG_DATA_CPCA_BRIEFING!
       writeBriefing(json, snapshot)
+      const prepared = options.env.DSH_CPCA_PREPARED_BRIEFING
+      if (prepared) writeBriefing(prepared, snapshot, { acceptance_status: 'preflight_passed' })
       return serviceResult(snapshot)
     })
   const job = new CpcaBriefing({ stateDir, projects, command })
@@ -392,6 +410,7 @@ it('binds one production redraw to its approved input, records Service events an
   const origin = { trigger_id: 'source-trigger', message_id: 'om_thread', chat_id: 'oc_chat' }
   const input = await h.job.run({ mode: 'dry-run', date: 'latest', redraw: 'preview' }, 'source-trigger', 'feishu:ou_user', signal, origin)
   expect(input.feishu_origin).toEqual(origin)
+  expect(input.preflight_table).toEqual(preflightTable)
   const identity = '1'.repeat(32)
   const image = 'generated poster bytes'
   const fingerprint = sha(image)
@@ -402,6 +421,9 @@ it('binds one production redraw to its approved input, records Service events an
   expect(h.command).toHaveBeenCalledTimes(2)
   h.command.mockImplementationOnce(async (_program, args, options) => {
     const { env } = options
+    const prepared = readFileSync(input.prepared_briefing!.path, 'utf8')
+    expect(env.DSH_CPCA_PREPARED_BRIEFING).toBe(input.prepared_briefing!.path)
+    expect(env.DSH_CPCA_PREPARED_SHA256).toBe(sha(prepared))
     const attempt = args.find(value => value.startsWith('redraw='))!.slice('redraw='.length)
     const review = join(h.service, 'logs/production-jobs', CPCA_POSTER, date, attempt)
     const candidate = join(review, 'candidate.png')
@@ -483,7 +505,7 @@ it('dispatches explicit job commands without delivering them to an Agent, includ
   const run = vi.spyOn(CpcaBriefing.prototype, 'run')
   run.mockImplementation(async (parsed, id, who) => ({
     job: 'cpca-weekly-briefing', run_id: id, requested_by: who, params: parsed, status: 'preflight_passed', started_at: 'now',
-    steps: [], finished_at: 'now',
+    steps: [], finished_at: 'now', preflight_table: preflightTable,
   }))
   const h = await startRuntime()
   try {
@@ -507,6 +529,14 @@ it('dispatches explicit job commands without delivering them to an Agent, includ
     await h.runtime.idle()
     expect(run.mock.calls.map(([params, id]) => [params, id])).toEqual([[params, explicit.id],
       [{ ...wechat, redraw: 'preview' }, rendered.id]])
+    const receipt = h.runtime.store.receipts.get(key(CPCA_JOB, rendered.id))
+    expect(receipt).toMatchObject({ status: 'sent', feishuReply: { msg_type: 'interactive' } })
+    const elements = JSON.parse(receipt!.feishuReply!.content).body.elements
+    expect(elements[1]).toMatchObject({ tag: 'table', rows: [{
+      col_0: '当年累计 · 1月1日-11月22日', col_1: '1,596.2 / -20%', col_2: '957.0 / —',
+    }] })
+    expect(elements[0].content).toContain('请核对下方数据')
+    expect(elements.at(-1).content).toContain(`运行编号 ${rendered.id}`)
     expect(h.candidates()).toEqual([])
     expect(h.relays(existing.sessionId)).toEqual([])
     expect(h.runtime.store.tickets.list()).toHaveLength(1)
