@@ -414,7 +414,7 @@ it('binds one production redraw to its approved input, records Service events an
   const identity = '1'.repeat(32)
   const image = 'generated poster bytes'
   const fingerprint = sha(image)
-  const auth = { action: 'render', reference: 'user authorized one paid generation', sha256: input.export!.sha256 } as const
+  const auth = { action: 'render', reference: 'feishu:om_confirmation', sha256: input.export!.sha256 } as const
   const send = vi.fn().mockResolvedValue({ messageId: 'om_delivered', chatId: 'oc_chat' })
   await expect(h.job.release(input.run_id, { action: 'deliver', send }, signal)).rejects.toThrow('人工批准')
   await expect(h.job.release(input.run_id, { ...auth, sha256: '0'.repeat(64) }, signal)).rejects.toThrow('单次授权')
@@ -442,6 +442,14 @@ it('binds one production redraw to its approved input, records Service events an
   expect(rendered.steps.at(-1)).toMatchObject({ service_run_id: identity, input_run_id: input.steps.at(-1)?.run_id })
   expect(await h.job.release(input.run_id, auth, signal)).toEqual(rendered)
   await expect(h.job.release(input.run_id, { action: 'deliver', send }, signal)).rejects.toThrow('人工批准')
+  const previewSend = vi.fn().mockResolvedValue({ messageId: 'om_candidate', chatId: 'oc_chat' })
+  const candidateDelivery = { action: 'deliver', candidate: true, send: previewSend } as const
+  const preview = await h.job.release(input.run_id, candidateDelivery, signal)
+  expect(preview.candidate_delivery?.message_id).toBe('om_candidate')
+  expect(preview.status).toBe('pending_review')
+  expect(preview.approval).toBeUndefined()
+  expect(await h.job.release(input.run_id, candidateDelivery, signal)).toEqual(preview)
+  expect(previewSend).toHaveBeenCalledOnce()
   const approval = { action: 'review', decision: 'approve', note: '用户核对图片和 Canonical', reference: 'user approved image', sha256: fingerprint } as const
   h.command.mockImplementationOnce(async (_program, args, { env }) => {
     const execution = { acceptance_status: 'approved', image_sha256: fingerprint, review_method: 'manual',
@@ -525,10 +533,13 @@ it('dispatches explicit job commands without delivering them to an Agent, includ
       'ou_bot', 'cli_bot', 'LLM-chatbot')!)).toBeUndefined()
     expect(cpcaIntent(feishuTrigger({ ...liveEvent, content: liveEvent.content.replace('@LLM-chatbot ', '@LLM-chatbot-extra ') },
       'ou_bot', 'cli_bot', 'LLM-chatbot')!)).toBeUndefined()
-    for (const trigger of [explicit, denied, paid, rendered, explicit]) h.runtime.receive(trigger)
+    const naturalInThread = feishu('7', '@bot 生成最新一期的乘用车市场周报',
+      { root_id: 'om_1', mentions: [{ id: 'ou_bot', key: '@bot' }] })
+    for (const trigger of [explicit, denied, paid, rendered, explicit, naturalInThread]) h.runtime.receive(trigger)
     await h.runtime.idle()
     expect(run.mock.calls.map(([params, id]) => [params, id])).toEqual([[params, explicit.id],
-      [{ ...wechat, redraw: 'preview' }, rendered.id]])
+      [{ ...wechat, redraw: 'preview' }, rendered.id],
+      [{ mode: 'dry-run', date: 'latest', redraw: 'preview' }, naturalInThread.id]])
     const receipt = h.runtime.store.receipts.get(key(CPCA_JOB, rendered.id))
     expect(receipt).toMatchObject({ status: 'sent', feishuReply: { msg_type: 'interactive' } })
     const elements = JSON.parse(receipt!.feishuReply!.content).body.elements

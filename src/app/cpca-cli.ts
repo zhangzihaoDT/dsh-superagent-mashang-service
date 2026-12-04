@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { parseArgs, promisify } from 'node:util'
 import { CpcaBriefing } from './cpca-briefing.ts'
 import { CpcaParamsSchema } from './cpca-intent.ts'
 import { executable } from '../deployment.ts'
-import { commandError } from '../infra/commands.ts'
+import { sendCpcaImage } from './cpca-feishu.ts'
 import { CPCA_JOB, managedProjects } from './managed-projects.ts'
 
-const exec = promisify(execFile)
 try {
   const { values } = parseArgs({ options: {
     job: { type: 'string' }, mode: { type: 'string' }, date: { type: 'string' }, url: { type: 'string' }, redraw: { type: 'string' },
@@ -56,14 +54,7 @@ try {
       if (!bot || !isAbsolute(bot) || reference || fingerprint || values.note) throw new Error('交付须指定已部署的飞书 Bot CLI 绝对路径')
       const cli = executable(bot, '')
       result = await job.release(runId, { action: 'deliver', send: async (origin, image, id) => {
-        const args = ['im', '+messages-reply', '--as', 'bot', '--format', 'json', '--message-id', origin.message_id,
-          '--reply-in-thread', '--idempotency-key', id, '--image', `./${basename(image)}`]
-        const { stdout } = await exec(cli, args, { cwd: dirname(image), signal, timeout: 90_000, maxBuffer: 1024 * 1024,
-          env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' } })
-          .catch((error: unknown) => { throw commandError(error, cli) })
-        const reply = JSON.parse(stdout) as { ok?: boolean; data?: { message_id?: string; chat_id?: string } }
-        if (!reply.ok || !reply.data?.message_id || !reply.data.chat_id) throw new Error('飞书未确认图片交付')
-        return { messageId: reply.data.message_id, chatId: reply.data.chat_id }
+        return sendCpcaImage(cli, origin, image, id, signal)
       } }, signal)
     } else {
       if (!reference || reference.length > 200 || !fingerprint || !/^[a-f0-9]{64}$/.test(fingerprint) || values['feishu-cli']) {

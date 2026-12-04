@@ -46,6 +46,8 @@ export function standaloneText(trigger: Trigger, allowNonHuman = false): string 
 export function cpcaIntent(trigger: Trigger, allowNonHuman = false): { params?: CpcaParams } | undefined {
   const text = standaloneText(trigger, allowNonHuman)
   if (!text) return
+  if (trigger.human && trigger.source === 'feishu' && !trigger.meta.attachment &&
+    /^(?:请\s*)?生成最新一期(?:的)?乘用车市场周报[。！!]?$/u.test(text)) return cpcaNaturalParams(text)
   const tokens = text.split(/\s+/)
   const prefix = /^(?:\/job|run)$/i.test(tokens[0]!.normalize('NFKC')) ? 1 : 0
   if (tokens[prefix]?.normalize('NFKC').toLowerCase() === CPCA_JOB) {

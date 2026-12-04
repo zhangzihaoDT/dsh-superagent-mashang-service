@@ -34,7 +34,7 @@ export function managedProjects(env = process.env, serviceRoot = businessRoot(en
       jobs: [CPCA_JOB],
     },
     'mashang-data': {
-      id: 'mashang-data', repository: env.DSH_SUPERAGENT_DATA_REPOSITORY?.trim(),
+      id: 'mashang-data', repository: env.DSH_SUPERAGENT_DATA_REPOSITORY?.trim() || 'zhangzihaoDT/mashang-data',
       root: env.DSH_SUPERAGENT_DATA_ROOT?.trim() || join(dirname(serviceRoot), 'mashang-data'),
       runtime: env.DSH_SUPERAGENT_DATA_PYTHON?.trim() || 'python3',
       capabilities: { [CPCA_REFRESH]: 'scripts/cpca_refresh.py', [CPCA_INGEST]: 'scripts/cpca_ingest.py', validate: CPCA_VALIDATE },

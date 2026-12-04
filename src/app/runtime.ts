@@ -1,3 +1,4 @@
+import { sendCpcaImage } from './cpca-feishu.ts'
 /** Application composition root and lifecycle manager for dsh-superagent. */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -146,6 +147,11 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       const jobs = this.jobRoute = new BusinessJobRoute({ store, get engine() { return runtime.engine }, effects, cpca, service: this.businessJobs,
+        sendCandidate: (origin, image, id) => {
+          const bot = setup.deployment.feishu
+          if (!bot) throw new Error('飞书机器人尚未就绪')
+          return sendCpcaImage(bot.cli, origin, image, id, this.lifetime)
+        },
         queries: new ServiceQueries(machine.stateDir, businessRoot),
         send: message => this.outbox.send(message), paused: () => this.paused(), signal: this.lifetime,
         listened: trigger => sources.scope(trigger).listened })

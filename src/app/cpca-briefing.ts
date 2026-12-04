@@ -87,6 +87,7 @@ interface CpcaRun extends Record<string, unknown> {
     redraw_id: string; recorded_at: string }
   approval?: { decision: 'approve' | 'reject'; reference: string; note: string; candidate_sha256: string; recorded_at: string }
   delivery?: DeliveryReceipt
+  candidate_delivery?: DeliveryReceipt
   preflight_table?: Omit<StructuredResultTable, 'introduction'>
   prepared_briefing?: { path: string; sha256: string }
   rendering_layout?: { path: string; sha256: string }
@@ -136,7 +137,7 @@ function preflightTable(layout: Briefing['layout']): CpcaRun['preflight_table'] 
 
 type Release = { action: 'render'; reference: string; sha256: string }
   | { action: 'review'; decision: 'approve' | 'reject'; reference: string; note: string; sha256: string }
-  | { action: 'deliver'; send: (origin: FeishuOrigin, path: string, id: string) => Promise<{ messageId: string; chatId: string }> }
+  | { action: 'deliver'; candidate?: boolean; send: (origin: FeishuOrigin, path: string, id: string) => Promise<{ messageId: string; chatId: string }> }
 
 type Command = (command: string, args: string[], options: {
   cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; timeout: number
@@ -240,7 +241,8 @@ export class CpcaBriefing {
       if (!record?.finished_at || record.isolation_root || !record.feishu_origin || !record.export || !record.service_root) {
         throw new Error('需要已预检、来自飞书的正式父任务')
       }
-      const capability = { render: 'poster_render', review: 'manual_review', deliver: 'feishu_delivery' }[release.action]
+      const candidate = release.action === 'deliver' && release.candidate
+      const capability = candidate ? 'feishu_candidate' : { render: 'poster_render', review: 'manual_review', deliver: 'feishu_delivery' }[release.action]
       const prior = record.steps.findLast(step => step.capability === capability)
       if (release.action === 'render' && prior) {
         if (prior.status === 'running') {
@@ -250,7 +252,7 @@ export class CpcaBriefing {
         return record
       }
       if (release.action === 'review' && record.approval && record.status !== 'pending_review') return record
-      if (release.action === 'deliver' && record.delivery) return record
+      if (release.action === 'deliver' && (candidate ? record.candidate_delivery : record.delivery)) return record
       if (release.action === 'deliver' && prior) throw new Error('已有飞书提交记录，须核对原消息线程及回执')
 
       const projects = this.projects()
@@ -283,12 +285,13 @@ export class CpcaBriefing {
           !release.note.trim() || !release.reference.trim()) throw new Error('审批须绑定待验收图片的 SHA-256 和人工决定')
         record.approval = { decision: release.decision, reference: release.reference, note: release.note,
           candidate_sha256: release.sha256, recorded_at: started }
-      } else if (record.status !== 'success' || record.approval?.decision !== 'approve' ||
+      } else if (candidate ? record.status !== 'pending_review' || !record.review ||
+        !record.render_authorization?.reference.startsWith('feishu:') : record.status !== 'success' || record.approval?.decision !== 'approve' ||
         !record.steps.some(step => step.capability === 'manual_review' && step.status === 'success')) {
         throw new Error('飞书交付须有本任务的人工批准回执')
       }
 
-      const upstream = { render: CPCA_POSTER, review: 'poster_render', deliver: 'manual_review' }[release.action]
+      const upstream = candidate ? 'poster_render' : { render: CPCA_POSTER, review: 'poster_render', deliver: 'manual_review' }[release.action]
       const entry: Step = { run_id: key(runId, capability), parent_run_id: runId, capability, project: service.id,
         input_run_id: record.steps.findLast(step => step.capability === upstream)?.run_id, status: 'running', started_at: started }
       if (release.action === 'render') entry.path = join(reviewDirectory(root, receipt.edition), record.render_authorization!.redraw_id)
@@ -357,19 +360,18 @@ export class CpcaBriefing {
           entry.status = record.status
           entry.path = record.artifacts?.['poster.png'] ?? review.review_briefing_path
         } else {
-          const artifacts = await this.approved(record)
-          const image = artifacts['poster.png']
+          const image = candidate ? record.review!.candidate_path : (await this.approved(record))['poster.png']
           const bytes = await fileWithin(image, root)
           const imageHash = digest(bytes)
-          if (imageHash !== record.approval?.candidate_sha256) throw new Error('正式海报与本任务审批指纹不一致')
+          if (imageHash !== (candidate ? record.review?.candidate_sha256 : record.approval?.candidate_sha256)) throw new Error('正式海报与本任务审批指纹不一致')
           const destination = record.feishu_origin
-          entry.path = join(dirname(snapshot), 'approved-poster.png')
+          entry.path = join(dirname(snapshot), candidate ? 'candidate-poster.png' : 'approved-poster.png')
           await writeFile(entry.path, bytes, { mode: 0o400, flag: 'wx' })
           const delivered = await release.send(destination, entry.path, entry.run_id!)
           if (delivered.chatId !== destination.chat_id || !/^om_[\w-]+$/.test(delivered.messageId)) {
             throw new Error('飞书回执缺少同一会话的消息编号')
           }
-          entry.receipt = record.delivery = { message_id: delivered.messageId, chat_id: delivered.chatId, poster_sha256: imageHash }
+          entry.receipt = record[candidate ? 'candidate_delivery' : 'delivery'] = { message_id: delivered.messageId, chat_id: delivered.chatId, poster_sha256: imageHash }
           entry.status = 'sent'
         }
         delete record.error

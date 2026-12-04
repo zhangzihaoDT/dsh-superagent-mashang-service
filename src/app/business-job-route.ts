@@ -82,7 +82,8 @@ export class BusinessJobRoute {
     store: Pick<Store, 'atomic' | 'settings' | 'triggers' | 'get' | 'set'>
     engine: Pick<Engine, 'decide'>
     effects: Pick<Effects, 'handle' | 'enqueue' | 'hasHandler'>
-    cpca: Pick<CpcaBriefing, 'run'>
+    cpca: Pick<CpcaBriefing, 'run' | 'statusRun' | 'release'>
+    sendCandidate?: Extract<Parameters<CpcaBriefing['release']>[1], { action: 'deliver' }>['send']
     service: Pick<BusinessJobs, 'executeTrigger'>
     queries: Pick<ServiceQueries, 'run'>
     send(message: OutboundMessage): void
@@ -114,6 +115,12 @@ export class BusinessJobRoute {
       identityAuthorization: { actor: trigger.actor,
         ...resolution.kind === 'human' || resolution.kind === 'bound' ? { principal: resolution.principal } : {},
         resolution: resolution.kind, ...resolution.kind === 'bound' ? { binding: resolution.binding } : {} } }
+    const confirmation = trigger.human && trigger.source === 'feishu' && !trigger.meta.attachment &&
+      /^确认生成\s+([a-f0-9]{32})$/.exec(text)?.[1]
+    if (confirmation) {
+      const params = { mode: 'dry-run', date: 'latest', redraw: 'preview' } as const
+      return this.dispatch(trigger, { jobId: CPCA_JOB, params }, { job: CPCA_JOB, params, confirmation }, record, 'passed')
+    }
     const cpca = cpcaIntent(trigger, !trigger.human && resolution.kind === 'bound')
     if (cpca) {
       const request: ExplicitJobRequest = { jobId: CPCA_JOB, params: cpca.params ?? {} }
@@ -290,6 +297,29 @@ export class BusinessJobRoute {
       const address = trigger.channel?.address
       const origin = trigger.source === 'feishu' && address?.messageId && address.chatId
         ? { trigger_id: id, message_id: address.messageId, chat_id: address.chatId } : undefined
+      if (command.confirmation) {
+        const parent = await this.host.cpca.statusRun(command.confirmation)
+        const original = parent?.feishu_origin && store.triggers.get(parent.feishu_origin.trigger_id)
+        if (!parent?.export || !parent.preflight_table || !origin || !original || original.channel?.thread !== trigger.channel?.thread ||
+          parent.feishu_origin?.chat_id !== origin.chat_id || parent.requested_by !== `${trigger.actor.source}:${trigger.actor.id}` ||
+          !this.host.sendCandidate) {
+          this.reply(trigger, job, '请在发起预检的飞书话题中，由原请求人确认该运行编号。', true)
+          return
+        }
+        const result = await this.host.cpca.release(parent.run_id, {
+          action: 'render', sha256: parent.export.sha256, reference: `feishu:${origin.message_id}`,
+        }, signal)
+        if (result.status === 'pending_review') {
+          const delivered = await this.host.cpca.release(parent.run_id, {
+            action: 'deliver', candidate: true, send: this.host.sendCandidate,
+          }, signal)
+          if (delivered.candidate_delivery) return
+          this.reply(trigger, job, delivered.error ?? '候选图投递状态待核实。', true)
+        } else {
+          this.reply(trigger, job, result.error ?? '绘图状态需要核实。', true)
+        }
+        return
+      }
       const record = await this.host.cpca.run(command.params, id, `${trigger.actor.source}:${trigger.actor.id}`, signal, origin)
       if (record.status === 'busy' && !record.finished_at) throw new Later('CPCA Job is busy')
       runId = record.run_id
@@ -311,7 +341,7 @@ export class BusinessJobRoute {
       message = `${CPCA_JOB_SPEC.label}${edition ? `（${editionLabel}${count ? `，${count} 期` : ''}）` : ''} · ${monthNote}${updated}${statusLabel}`
       if (status === 'preflight_passed') {
         message += command.params.redraw === 'preview'
-          ? `。${record.preflight_table ? '请核对下方数据，' : ''}图片生成需操作员单次授权。`
+          ? `。${record.preflight_table ? '请核对下方数据，' : ''}确认后请在原话题 @机器人 并回复「确认生成 ${runId}」。`
           : '。本次仅预检，未生成图片或正式发布。'
         if (record.preflight_table) table = { ...record.preflight_table, introduction: message }
       }

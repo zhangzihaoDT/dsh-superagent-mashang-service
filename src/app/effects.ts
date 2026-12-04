@@ -17,7 +17,7 @@ export interface EffectPayloads {
   /** Resume CPCA requests queued by an earlier installed version. */
   cpca: Record<string, never>
   /** Run a validated Job for its original Trigger. */
-  businessJob: { job: 'cpca-weekly-briefing'; params: CpcaParams } | QueryCommand | { job: BusinessJobId }
+  businessJob: { job: 'cpca-weekly-briefing'; params: CpcaParams; confirmation?: string } | QueryCommand | { job: BusinessJobId }
   /** Launch a pending Assignment; the key is the Assignment ID. */
   launch: { ticketId: string; assignmentId: string }
   /** Hand a ticket's waiting Inputs to its running Assignment; the key is the Ticket ID. */
