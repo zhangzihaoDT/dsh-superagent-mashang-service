@@ -204,7 +204,7 @@ export class BusinessJobRoute {
       '宿主 Job Handler 不可用，未创建 Worker，也未执行该请求。', record, schemaStatus, 'passed')
     if (!command) return this.terminal(trigger, request, 'clarify', 'required_parameters_missing',
       job === CPCA_JOB
-        ? '请确认要更新 CPCA 数据还是预检现有简报。按文章更新时，请附上一个 HTTPS 公众号原文链接。更新仅支持最新期；绘图和发布属于独立流程。'
+        ? '请确认要更新 CPCA 数据、预检现有简报，还是生成最新一期图片。生成/重绘图片请使用 /job cpca-weekly-briefing redraw=preview；付费生成仍需操作员单次授权。按文章更新时，请附上一个 HTTPS 公众号原文链接。'
         : isQuery(job) ? `请使用 /job ${job} 后接有效的 Service V1 JSON 对象。`
           : `请确认只刷新「${BUSINESS_JOBS[job as BusinessJobId]?.label ?? job}」，或发送 /job ${job}。`,
       record, 'missing', 'passed')
@@ -309,7 +309,9 @@ export class BusinessJobRoute {
       const statusLabel = (archived.length || monthAhead) && status === 'no_new_data' ? '周度数据未变化' : statuses[status] ?? status
       const editionLabel = (archived.length || monthAhead) && edition ? `周度 ${edition}` : edition
       message = `${CPCA_JOB_SPEC.label}${edition ? `（${editionLabel}${count ? `，${count} 期` : ''}）` : ''} · ${monthNote}${updated}${statusLabel}`
-      if (status === 'preflight_passed') message += '。本次仅预检，未生成图片或正式发布。'
+      if (status === 'preflight_passed') message += command.job === CPCA_JOB && command.params.redraw === 'preview'
+        ? '。已记录重绘预检；图片生成需操作员单次授权。'
+        : '。本次仅预检，未生成图片或正式发布。'
     } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
       const result = await this.host.queries.run(command, id, signal)
       ;({ runId, status, message, timingMs, completedAt, table } = result)

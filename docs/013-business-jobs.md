@@ -189,7 +189,10 @@ node lib/business-job.js "${job_args[@]}" --phase deliver --feishu-cli "$bot_cli
 /job cpca-weekly-briefing mode=refresh url=https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ
 /job cpca-weekly-briefing mode=refresh url=https://mp.weixin.qq.com/s/0DBljG2119GfgPEChpnGUQ preflight_if_current=true
 /job cpca-weekly-briefing mode=dry-run date=2026-11-22
+/job cpca-weekly-briefing redraw=preview
 ```
+
+自然语言“生成最新一期的乘用车市场周报”会编译为 `mode=dry-run redraw=preview`，只做最新期的重绘预检并返回父任务编号。自然语言“更新 CPCA 数据并生成最新一期的周报”会编译为 `mode=refresh redraw=preview`，在同一父任务内先刷新数据、再准备绘图输入。付费图片生成仍需操作员在同一父任务上单次授权后执行 `render`；人工审批和正式交付不变。
 
 隔离工作区须位于 `--state-dir` 下，包含独立的 `mashang-data`、`mashang-knbase` 和 `mashang-service` checkout。官网复跑可以在同一隔离配置中传 `--mode refresh`，并省略 URL。
 

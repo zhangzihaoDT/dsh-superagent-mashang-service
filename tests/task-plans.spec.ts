@@ -198,6 +198,23 @@ describe('unified decision paths', () => {
     } finally { await host.stop() }
   })
 
+  it('routes one natural-language update-and-generate request to refresh plus redraw preview', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing')
+    try {
+      const trigger = feishu('p5-update-redraw', '更新 CPCA 数据并生成最新一期的周报', { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(run).toHaveBeenCalledExactlyOnceWith({ mode: 'refresh', date: 'latest', redraw: 'preview' },
+        trigger.id, expect.any(String), expect.anything(),
+        expect.objectContaining({ trigger_id: trigger.id, message_id: trigger.meta.messageId }))
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued' })
+      const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
+      expect(reply?.text).toContain('重绘预检')
+      expect(reply?.text).toContain('单次授权')
+      expect(host.runtime.store.tickets.list()).toEqual([])
+    } finally { await host.stop() }
+  })
+
   it('settles unavailable when both classifiers fail, without handing the request to a worker', async () => {
     const { host, run } = await fixture('cpca-weekly-briefing', 'http')
     host.stream.mockImplementationOnce(async function* () {
@@ -221,6 +238,34 @@ describe('unified decision paths', () => {
     expect(cpcaNaturalParams('请解释如何更新 CPCA 数据。')).toEqual({})
     expect(cpcaNaturalParams('更新 CPCA 数据并发布海报。')).toEqual({})
     expect(cpcaNaturalParams(original.replace(article, 'https://not-wechat.example/test'))).toEqual({})
+    expect(cpcaNaturalParams('生成 CPCA 最新一期周报图片。')).toEqual({ params: { mode: 'dry-run', date: 'latest', redraw: 'preview' } })
+    expect(cpcaNaturalParams('帮我生成乘用车市场零售简报图片。')).toEqual({ params: { mode: 'dry-run', date: 'latest', redraw: 'preview' } })
+    expect(cpcaNaturalParams('生成最新一期的乘用车市场周报。')).toEqual({ params: { mode: 'dry-run', date: 'latest', redraw: 'preview' } })
+    expect(cpcaNaturalParams('更新 CPCA 数据并生成最新一期的周报。')).toEqual({ params: { mode: 'refresh', date: 'latest', redraw: 'preview' } })
+    expect(cpcaNaturalParams('不要更新 CPCA 数据，只生成最新一期周报。')).toEqual({ params: { mode: 'dry-run', date: 'latest', redraw: 'preview' } })
+    expect(cpcaNaturalParams('如何生成 CPCA 周报图片？')).toEqual({})
+    expect(cpcaNaturalParams('生成 CPCA 周报图片并发布。')).toEqual({})
+    expect(cpcaNaturalParams('生成 CPCA 2026-11-22 周报图片。')).toEqual({})
+    expect(cpcaNaturalParams('不要生成 CPCA 周报图片，只预检简报。')).toEqual({})
+  })
+
+  it('routes a natural-language redraw request to CPCA preflight without generating an image', async () => {
+    const { host, run } = await fixture('cpca-weekly-briefing')
+    try {
+      const trigger = feishu('p5-redraw', '生成最新一期的乘用车市场周报', { chat_type: 'p2p' })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(run).toHaveBeenCalledExactlyOnceWith({ mode: 'dry-run', date: 'latest', redraw: 'preview' },
+        trigger.id, expect.any(String), expect.anything(),
+        expect.objectContaining({ trigger_id: trigger.id, message_id: trigger.meta.messageId }))
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued' })
+      const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
+      expect(reply?.text).toContain('重绘预检')
+      expect(reply?.text).toContain('单次授权')
+      expect(reply?.text).not.toContain('本次仅预检')
+      expect(host.runtime.store.tickets.list()).toEqual([])
+      expect(host.candidates()).toEqual([])
+    } finally { await host.stop() }
   })
 })
 

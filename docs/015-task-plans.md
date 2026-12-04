@@ -19,7 +19,7 @@
 
 ## CPCA 条件预检
 
-通过微信更新全国乘用车零售数据并预检简报时，本地提取原文 URL，并将条件预检编译为 `mode=refresh` 和 `preflight_if_current=true`。同一父任务完成解析、摄入、Canonical 校验及 Service 预检。最新期未变化时继续预检现有快照。已登记 Job 命令可用 `/job cpca-weekly-briefing mode=refresh url=<原文链接> preflight_if_current=true`。图片生成、人工审批和正式发布沿用独立授权流程。 [CPCA 参数及记录](013-business-jobs.md#cpca-weekly-briefing)
+通过微信更新全国乘用车零售数据并预检简报时，本地提取原文 URL，并将条件预检编译为 `mode=refresh` 和 `preflight_if_current=true`。同一父任务完成解析、摄入、Canonical 校验及 Service 预检。最新期未变化时继续预检现有快照。已登记 Job 命令可用 `/job cpca-weekly-briefing mode=refresh url=<原文链接> preflight_if_current=true`。自然语言“生成最新一期的乘用车市场周报”会编译为 `mode=dry-run redraw=preview`，只做重绘预检；“更新 CPCA 数据并生成最新一期的周报”会编译为 `mode=refresh redraw=preview`，在同一父任务内先刷新再准备绘图输入。付费生成、人工审批和正式发布沿用独立授权流程。 [CPCA 参数及记录](013-business-jobs.md#cpca-weekly-briefing)
 
 ## P5.2 隔离验收
 
