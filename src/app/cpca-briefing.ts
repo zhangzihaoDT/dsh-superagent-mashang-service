@@ -57,6 +57,8 @@ interface FeishuOrigin {
   trigger_id: string
   chat_id: string
   message_id: string
+  direct?: boolean
+  threaded?: boolean
 }
 interface DeliveryReceipt { message_id: string; chat_id: string; poster_sha256: string }
 interface GenerationReceipt { model_requests?: number | null; cost_usd?: number | null; usage?: unknown; response_id?: string }

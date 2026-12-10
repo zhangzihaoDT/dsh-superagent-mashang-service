@@ -15,20 +15,38 @@ export const feishuChatLink = (brand: 'feishu' | 'lark', chatId: string): string
  */
 const gone = (error: unknown): boolean => error instanceof CliError && error.code !== undefined && (error.code === 230011
   || /withdrawn/i.test(error.message) || (Math.floor(error.code / 100) === 2300 && /not found/i.test(error.message)))
-/** Replies in the topic of the target message with the persisted idempotency key. */
+/** Delivers a Feishu message using a flat p2p send or the existing reply-in-topic path. */
 export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
-  const messageId = message.channel.address.messageId
+  const { chatId, messageId, direct, threaded } = message.channel.address
   if (!messageId) throw new Error('Missing Feishu reply target')
+  const standalone = direct === 'true' && threaded === 'false'
+  if (standalone && !chatId) throw new Error('Missing Feishu chat target')
   const payload = message.feishuReply
-  const reply = ['im', '+messages-reply', '--message-id', messageId, '--reply-in-thread']
+  const reply = standalone
+    ? ['im', '+messages-send', '--chat-id', chatId!]
+    : ['im', '+messages-reply', '--message-id', messageId, '--reply-in-thread']
+  const largeStandalonePayload = standalone && payload?.msg_type === 'text'
+    && Buffer.byteLength(payload.content, 'utf8') > 100 * 1024
   try {
     if (!payload) {
       checkShortFeishuReply(message)
-      await host.commands.lark([...reply, '--markdown', message.text, '--idempotency-key', message.id])
+      if (standalone && Buffer.byteLength(message.text, 'utf8') > 100 * 1024) {
+        await host.commands.lark(['api', 'POST', '/open-apis/im/v1/messages?receive_id_type=chat_id', '--data', '-'],
+          undefined, JSON.stringify({ receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: message.text }), uuid: message.id }))
+      } else {
+        await host.commands.lark([...reply, standalone ? '--text' : '--markdown', message.text, '--idempotency-key', message.id])
+      }
     } else if (payload.msg_type === 'text') {
       // Linux limits individual argv entries to 128 KiB. Send large text bodies via stdin.
-      await host.commands.lark(['api', 'POST', `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, '--data', '-'],
-        undefined, JSON.stringify(payload))
+      if (standalone && largeStandalonePayload) {
+        await host.commands.lark(['api', 'POST', '/open-apis/im/v1/messages?receive_id_type=chat_id', '--data', '-'],
+          undefined, JSON.stringify({ receive_id: chatId, msg_type: payload.msg_type, content: payload.content, uuid: payload.uuid }))
+      } else if (standalone) {
+        await host.commands.lark([...reply, '--msg-type', payload.msg_type, '--content', payload.content, '--idempotency-key', payload.uuid])
+      } else {
+        await host.commands.lark(['api', 'POST', `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, '--data', '-'],
+          undefined, JSON.stringify(payload))
+      }
     } else {
       await host.commands.lark([...reply, '--msg-type', payload.msg_type, '--content', payload.content, '--idempotency-key', payload.uuid])
     }

@@ -22,7 +22,9 @@ export function checkShortFeishuReply(message: OutboundMessage): void {
 }
 
 function payload(message: OutboundMessage, type: FeishuReplyPayload['msg_type'], value: unknown): FeishuReplyPayload {
-  return { msg_type: type, content: JSON.stringify(value), reply_in_thread: true, uuid: key(message.id, type) }
+  const { direct, threaded } = message.channel.address
+  return { msg_type: type, content: JSON.stringify(value), reply_in_thread: !(direct === 'true' && threaded === 'false'),
+    uuid: key(message.id, type) }
 }
 
 function fits(reply: FeishuReplyPayload, budget: number): boolean {

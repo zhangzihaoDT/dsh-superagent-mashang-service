@@ -407,7 +407,7 @@ it.each(['timeout', 'submission_uncertain'] as const)('records %s without repeat
 
 it('binds one production redraw to its approved input, records Service events and delivers only the approved bytes', async () => {
   const h = fixture()
-  const origin = { trigger_id: 'source-trigger', message_id: 'om_thread', chat_id: 'oc_chat' }
+  const origin = { trigger_id: 'source-trigger', message_id: 'om_thread', chat_id: 'oc_chat', direct: true, threaded: false }
   const input = await h.job.run({ mode: 'dry-run', date: 'latest', redraw: 'preview' }, 'source-trigger', 'feishu:ou_user', signal, origin)
   expect(input.feishu_origin).toEqual(origin)
   expect(input.preflight_table).toEqual(preflightTable)

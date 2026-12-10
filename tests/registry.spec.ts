@@ -145,18 +145,37 @@ describe('Source registry', () => {
     expect(sources.channelAllowed(feishuChannel('oc_dm', 'om_1', true))).toBe(false)
     expect(sources.channelAllowed({ source: 'github', address: { number: '7' } })).toBe(true)
   })
-  it('delivers a reply to a direct message under the default settings', async () => {
+  it('sends a flat message to a direct chat under the default settings', async () => {
     const sources = new SourceRegistry(() => SettingsSchema.parse({}))
     sources.register(feishuKind)
     const trigger = feishuTrigger({ message_id: 'om_dm', chat_id: 'oc_dm', chat_type: 'p2p', sender_id: 'ou_alice', sender_type: 'user',
       content: 'fix it', create_time: '1757376000000' }, 'ou_bot', 'cli_bot')!
     const channel = trigger.channel!
-    expect(channel.address).toEqual({ chatId: 'oc_dm', messageId: 'om_dm', direct: 'true' })
+    expect(channel.address).toEqual({ chatId: 'oc_dm', messageId: 'om_dm', direct: 'true', threaded: 'false' })
     expect(sources.channelAllowed(channel)).toBe(true)
     const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
     const run = vi.spyOn(commands, 'run').mockResolvedValue('{"ok":true,"data":{}}')
     const reply: OutboundMessage = { id: 'reply-1', channel, text: 'Done', kind: 'reply' }
     expect(await sources.send(reply, commands)).toBe('sent')
-    expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm']))
+    expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-send', '--chat-id', 'oc_dm', '--text', 'Done']))
+    expect(run.mock.calls[0]![1]).not.toContain('--reply-in-thread')
+  })
+  it('keeps replies in existing direct-chat topics and group topics', async () => {
+    const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+    sources.register(feishuKind)
+    const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+    const run = vi.spyOn(commands, 'run').mockResolvedValue('{"ok":true,"data":{}}')
+    const directTopic = feishuTrigger({ message_id: 'om_dm_topic', chat_id: 'oc_dm', chat_type: 'p2p', root_id: 'om_root',
+      sender_id: 'ou_alice', sender_type: 'user', content: 'follow-up', create_time: '1757376000000' }, 'ou_bot', 'cli_bot')!
+    const groupTopic = feishuTrigger({ message_id: 'om_group_topic', chat_id: 'oc_group', chat_type: 'group', root_id: 'om_root',
+      sender_id: 'ou_alice', sender_type: 'user', content: 'follow-up', create_time: '1757376000000' }, 'ou_bot', 'cli_bot')!
+    for (const channel of [directTopic.channel!, groupTopic.channel!]) {
+      await sources.send({ id: 'threaded', channel, text: 'In thread', kind: 'reply' }, commands)
+    }
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([
+      expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm_topic', '--reply-in-thread']),
+      expect.arrayContaining(['+messages-reply', '--message-id', 'om_group_topic', '--reply-in-thread']),
+    ])
+    expect(directTopic.channel!.address.threaded).toBe('true')
   })
 })

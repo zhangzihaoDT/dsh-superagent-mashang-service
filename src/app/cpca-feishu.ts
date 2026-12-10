@@ -5,10 +5,12 @@ import { commandError } from '../infra/commands.ts'
 
 const exec = promisify(execFile)
 
-export async function sendCpcaImage(cli: string, origin: { message_id: string },
+export async function sendCpcaImage(cli: string, origin: { message_id: string; chat_id: string; direct?: boolean; threaded?: boolean },
   image: string, id: string, signal: AbortSignal) {
-  const args = ['im', '+messages-reply', '--as', 'bot', '--format', 'json', '--message-id', origin.message_id,
-    '--reply-in-thread', '--idempotency-key', id, '--image', `./${basename(image)}`]
+  const standalone = origin.direct === true && origin.threaded === false
+  const args = ['im', standalone ? '+messages-send' : '+messages-reply', '--as', 'bot', '--format', 'json',
+    ...(standalone ? ['--chat-id', origin.chat_id] : ['--message-id', origin.message_id, '--reply-in-thread']),
+    '--idempotency-key', id, '--image', `./${basename(image)}`]
   const { stdout } = await exec(cli, args, { cwd: dirname(image), signal, timeout: 90_000, maxBuffer: 1024 * 1024,
     env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' } })
     .catch((error: unknown) => { throw commandError(error, cli) })

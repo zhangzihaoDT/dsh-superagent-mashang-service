@@ -1,5 +1,5 @@
 /**
- * Migrates a schema 10 database to schema 11 in a single transaction so runtime readers never convert legacy shapes.
+ * Migrates supported historical databases to the current schema in a single transaction so runtime readers never convert legacy shapes.
  * Databases older than schema 10 are rejected: this version cannot migrate them.
  */
 import { basename } from 'node:path'
@@ -17,7 +17,7 @@ import type { SettingsVersion, Store } from './store.ts'
 import { Versions } from './versions.ts'
 import { KV, type Key } from '../kv.ts'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 /** The oldest database schema version this build can open and migrate directly. */
 export const OLDEST_SCHEMA = 10
 /** Returns an error message explaining why `version` cannot be opened: older schemas need a new state directory. */
@@ -88,6 +88,46 @@ export function migrateTo11(store: Store): void {
   }
   step('the reasons', () => { reasonsAsCodes(store) })
   step('the Triggers\' times', () => { triggerTimes(store) })
+}
+/** Mark existing p2p channel addresses as flat or topic-bound without changing their Thread, Ticket, or Session records. */
+export function migrateTo12(store: Store): void {
+  const routes = new Map<string, boolean>()
+  for (const row of store.db.prepare("SELECT id, value FROM trigger WHERE value ->> '$.source' = 'feishu'").all()) {
+    const trigger = JSON.parse(String(row.value)) as Stored
+    const channel = trigger.channel as ChannelRef | undefined
+    const address = channel?.address
+    const meta = isObject(trigger.meta) ? trigger.meta : {}
+    if (address?.direct !== 'true' || !address.messageId) continue
+    const threaded = !!(meta.rootId || meta.threadId)
+    routes.set(address.messageId, threaded)
+    const marked = { ...channel!, address: { ...address, threaded: threaded ? 'true' : 'false' } }
+    if (address.threaded !== marked.address.threaded) {
+      store.db.prepare('UPDATE trigger SET value = ? WHERE id = ?').run(JSON.stringify({ ...trigger, channel: marked }), row.id!)
+    }
+  }
+  const mark = (channel: unknown): ChannelRef | undefined => {
+    if (!isObject(channel) || channel.source !== 'feishu' || !isObject(channel.address) || channel.address.direct !== 'true') return
+    const messageId = text(channel.address.messageId)
+    const threaded = messageId ? routes.get(messageId) : undefined
+    if (threaded === undefined) return
+    return { ...channel as unknown as ChannelRef, address: { ...channel.address, threaded: threaded ? 'true' : 'false' } }
+  }
+  for (const row of store.db.prepare("SELECT id, value FROM outbox WHERE value ->> '$.channel.source' = 'feishu'").all()) {
+    const value = JSON.parse(String(row.value)) as Stored
+    const channel = mark(value.channel)
+    if (channel) store.db.prepare('UPDATE outbox SET value = ? WHERE id = ?').run(JSON.stringify({ ...value, channel }), row.id!)
+  }
+  for (const row of store.db.prepare('SELECT id, value FROM ticket').all()) {
+    const ticket = JSON.parse(String(row.value)) as Stored
+    if (!Array.isArray(ticket.channels)) continue
+    let changed = false
+    const channels = ticket.channels.map(channel => {
+      const marked = mark(channel)
+      if (marked) changed = true
+      return marked ?? channel
+    })
+    if (changed) store.db.prepare('UPDATE ticket SET value = ? WHERE id = ?').run(JSON.stringify({ ...ticket, channels }), row.id!)
+  }
 }
 /**
  * Normalize trigger and thread timestamps to fixed-width millisecond ISO strings so lexicographical text order matches

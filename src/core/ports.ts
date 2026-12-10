@@ -81,7 +81,7 @@ export type ReplyTable = ResultTable | StructuredResultTable
 export interface FeishuReplyPayload {
   msg_type: 'interactive' | 'post' | 'text'
   content: string
-  reply_in_thread: true
+  reply_in_thread: boolean
   uuid: string
 }
 

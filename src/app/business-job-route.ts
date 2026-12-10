@@ -296,7 +296,8 @@ export class BusinessJobRoute {
     if (job === CPCA_JOB) {
       const address = trigger.channel?.address
       const origin = trigger.source === 'feishu' && address?.messageId && address.chatId
-        ? { trigger_id: id, message_id: address.messageId, chat_id: address.chatId } : undefined
+        ? { trigger_id: id, message_id: address.messageId, chat_id: address.chatId,
+          ...(address.direct === 'true' ? { direct: true, threaded: address.threaded === 'true' } : {}) } : undefined
       if (command.confirmation) {
         const parent = await this.host.cpca.statusRun(command.confirmation)
         const original = parent?.feishu_origin && store.triggers.get(parent.feishu_origin.trigger_id)

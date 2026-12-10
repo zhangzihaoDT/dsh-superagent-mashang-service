@@ -12,6 +12,7 @@ import { SettingsSchema } from '../src/policy.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { feishuChannel } from '../src/sources/feishu-trigger.ts'
 import { FeishuReplyTooLarge, prepareFeishuReply } from '../src/sources/feishu-reply.ts'
+import { sendFeishu } from '../src/sources/feishu-channel.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { testDeployment } from './fixtures/deployment.ts'
 
@@ -137,10 +138,10 @@ it('persists a downgrade across restart, retries ambiguous failures without chan
     outbox = start()
     await outbox.sent()
     expect(lark.mock.calls[2]).toEqual(timedOut)
-    const [args, , input] = lark.mock.calls[3]!
-    expect(args).toEqual(['api', 'POST', '/open-apis/im/v1/messages/om_source/reply', '--data', '-'])
-    expect(JSON.parse(input!)).toMatchObject({ msg_type: 'text', reply_in_thread: true })
-    expect(JSON.parse(JSON.parse(input!).content).text).toBe(result.text)
+    const [args] = lark.mock.calls[3]!
+    expect(args).toEqual(expect.arrayContaining(['im', '+messages-send', '--chat-id', 'oc_chat', '--msg-type', 'text']))
+    expect(args).not.toContain('--reply-in-thread')
+    expect(JSON.parse(args[args.indexOf('--content') + 1]!)).toMatchObject({ text: result.text })
     expect(store.receipts.get(result.id)?.status).toBe('sent')
 
     lark.mockRejectedValueOnce(new CliError('Target withdrawn', 230011))
@@ -154,6 +155,18 @@ it('persists a downgrade across restart, retries ambiguous failures without chan
   }
 })
 
+it('sends oversized standalone DM payloads through the messages API with their persisted idempotency key', async () => {
+  const lark = vi.fn().mockResolvedValue({})
+  const text = 'message body '.repeat(9000)
+  const payload = { msg_type: 'text' as const, content: JSON.stringify({ text }), reply_in_thread: false, uuid: 'dm-idempotency' }
+  await sendFeishu({ commands: { lark } } as never, { ...result, text, feishuReply: payload })
+  expect(lark).toHaveBeenCalledWith(
+    ['api', 'POST', '/open-apis/im/v1/messages?receive_id_type=chat_id', '--data', '-'],
+    undefined,
+    JSON.stringify({ receive_id: 'oc_chat', msg_type: 'text', content: payload.content, uuid: payload.uuid }),
+  )
+})
+
 it('keeps legacy replies, acknowledgements and attention on the short-message path', () => {
   const long = '实际结果。 detailed result. '.repeat(101)
   const legacy = { ...result, purpose: undefined }
@@ -161,4 +174,13 @@ it('keeps legacy replies, acknowledgements and attention on the short-message pa
   expect(prepareFeishuReply({ ...legacy, text: '收到。', kind: 'acknowledgement' })).toBeUndefined()
   expect(() => prepareFeishuReply({ ...legacy, kind: 'acknowledgement', text: long })).toThrow('maximum is 100')
   expect(() => prepareFeishuReply({ ...result, purpose: 'attention', text: long })).toThrow('maximum is 100')
+})
+
+it('marks p2p messages as flat except when their source already belongs to a topic', () => {
+  const flat = prepareFeishuReply(result)!
+  const topic = prepareFeishuReply({ ...result, channel: feishuChannel('oc_chat', 'om_topic', true, true) })!
+  const group = prepareFeishuReply({ ...result, channel: feishuChannel('oc_group', 'om_group') })!
+  expect(flat.reply_in_thread).toBe(false)
+  expect(topic.reply_in_thread).toBe(true)
+  expect(group.reply_in_thread).toBe(true)
 })

@@ -202,7 +202,7 @@ it('changes nothing when one step fails: the database stays at schema 10 as it w
     updatedAt: '2', mandate: mandate({ via: 'listed' }), meta: { sourceTriggerId: 'trig-1', workspace: '/w/fix-1' } }
   // The current settings must validate; an invalid value aborts the migration transaction.
   schema10(path, { settings: { executor: { maxWorkers: 'many' } } }, { ticket: [ticket] })
-  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 11 failed: the settings: /)
+  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 12 failed: the settings: /)
   const db = new DatabaseSync(path)
   expect(db.prepare("SELECT value FROM kv WHERE key='schema'").get()).toEqual({ value: '10' })
   expect(JSON.parse(String(db.prepare("SELECT value FROM ticket WHERE id='t1'").get()!.value))).toMatchObject({ meta: { workspace: '/w/fix-1' } })
@@ -404,8 +404,8 @@ it('writes the Sources\' records in their current shape once, so no Source conve
   db.close()
   const store = new Store(path)
   expect(store.get(KV.feishu.topics('oc_team'))).toEqual({ omt_old: '2026-09-01T00:00:00.000Z' })
-  expect(store.triggers.get('dm')!.channel!.address).toEqual({ chatId: 'oc_dm', messageId: 'om_1', direct: 'true' })
-  expect(store.receipts.waiting()[0]!.channel.address).toEqual({ chatId: 'oc_dm', messageId: 'om_1', direct: 'true' })
+  expect(store.triggers.get('dm')!.channel!.address).toEqual({ chatId: 'oc_dm', messageId: 'om_1', direct: 'true', threaded: 'false' })
+  expect(store.receipts.waiting()[0]!.channel.address).toEqual({ chatId: 'oc_dm', messageId: 'om_1', direct: 'true', threaded: 'false' })
   expect(store.threads.get('feishu:oc_team:om_9')!.meta.url).toBe('https://applink.feishu.cn/client/chat/open?openChatId=oc_team')
   expect(store.triggers.get('issue')!.source).toBe('github')
   // The waiting mention within the polling horizon is read again; the older one is no fresh request.
@@ -419,6 +419,38 @@ it('writes the Sources\' records in their current shape once, so no Source conve
     JSON.parse(String(row.value))])
   expect(effects).toEqual([['e1', { triggerId: 'issue' }]])
   store.close()
+})
+
+it('backfills flat-versus-topic routing on schema 11 triggers, pending replies, and Ticket channels', () => {
+  const path = join(directory, 'db.sqlite')
+  const store = new Store(path)
+  const flat = { source: 'feishu', thread: 'feishu:oc_dm', address: { chatId: 'oc_dm', messageId: 'om_flat', direct: 'true' } }
+  const topic = { source: 'feishu', thread: 'feishu:oc_dm', address: { chatId: 'oc_dm', messageId: 'om_topic', direct: 'true' } }
+  for (const [id, channel, meta] of [['flat', flat, {}], ['topic', topic, { rootId: 'om_root' }]] as const) {
+    store.db.prepare('INSERT INTO trigger VALUES (?, ?, ?)').run(id, JSON.stringify({
+      id, source: 'feishu', channel, meta, at: '2026-01-01T00:00:00.000Z',
+    }), '2026-01-01T00:00:00.000Z')
+  }
+  for (const [id, channel] of [['flat-reply', flat], ['topic-reply', topic]] as const) {
+    store.db.prepare('INSERT INTO outbox (id, value) VALUES (?, ?)').run(id, JSON.stringify({
+      id, channel, text: 'reply', kind: 'reply', status: 'pending',
+    }))
+  }
+  store.db.prepare('INSERT INTO ticket VALUES (?, ?)').run('ticket', JSON.stringify({
+    id: 'ticket', channels: [flat, topic],
+  }))
+  store.set(KV.store.schema, 11)
+  store.close()
+
+  const migrated = new Store(path)
+  const receipt = (id: string) => JSON.parse(String(migrated.db.prepare('SELECT value FROM outbox WHERE id = ?').get(id)!.value))
+  const ticket = JSON.parse(String(migrated.db.prepare('SELECT value FROM ticket WHERE id = ?').get('ticket')!.value))
+  expect(migrated.triggers.get('flat')!.channel!.address.threaded).toBe('false')
+  expect(migrated.triggers.get('topic')!.channel!.address.threaded).toBe('true')
+  expect(receipt('flat-reply').channel.address.threaded).toBe('false')
+  expect(receipt('topic-reply').channel.address.threaded).toBe('true')
+  expect(ticket.channels.map((channel: { address: { threaded: string } }) => channel.address.threaded)).toEqual(['false', 'true'])
+  migrated.close()
 })
 
 it('keeps each fact of a ticket once: its end, its latest report, and no worker Session it can derive', () => {
@@ -475,7 +507,7 @@ it('names the ticket it stopped at when a ticket does not read, and leaves the d
   const path = join(directory, 'db.sqlite')
   const { inputs: _inputs, ...broken } = ticket10('t9')
   schema10(path, {}, { ticket: [broken] })
-  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 11 failed: ticket t9: /)
+  expect(() => new Store(path)).toThrow(/^The orchestrator database is unchanged at schema 10: its migration to schema 12 failed: ticket t9: /)
   const db = new DatabaseSync(path)
   expect(db.prepare("SELECT value FROM kv WHERE key='schema'").get()).toEqual({ value: '10' })
   expect(JSON.parse(String(db.prepare("SELECT value FROM ticket WHERE id='t9'").get()!.value))).toEqual(broken)
