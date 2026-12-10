@@ -33,6 +33,8 @@ export interface TaskExecutionRecord {
 }
 
 const FALLBACK_MODEL = { provider: 'deepseek-account', model: 'deepseek-flash', effort: 'low' } as const
+// Match the entire message so a greeting never consumes a work request.
+const greeting = /^(?:你?在[吗嘛么]|在不在|有人吗|你好呀?|您好|哈[喽啰罗]|嗨|早安?|早上好|中午好|下午好|晚上好|hi|hello|hey)[\s?!~.…。]*$/iu
 type Decide = (text: string, signal: AbortSignal, attempt: DecisionAttempt) => Promise<RouteChoice>
 
 export function deepseekDecision(llm: Context['llm']): Decide {
@@ -132,6 +134,19 @@ export class TaskPlanning {
     record.decisionId = candidate.evalId
     const live = () => !signal.aborted && engine.candidate(trigger.id)?.evalId === candidate.evalId
     if (!live()) return false
+
+    const channel = trigger.channel
+    if (trigger.source === 'feishu' && trigger.addressed === 'direct' && channel?.source === 'feishu' &&
+      !trigger.meta.attachment && greeting.test(text.normalize('NFKC'))) {
+      store.atomic(() => {
+        const decision = engine.decide(trigger.id, { kind: 'ignore', evalId: candidate.evalId,
+          reason: '私聊问候，直接回复，无需创建任务。', audit: { routing: 'direct_greeting' } })
+        if (decision.audit?.routing !== 'direct_greeting') return
+        this.host.send({ id: key('direct-greeting', trigger.id), triggerId: trigger.id, channel,
+          kind: 'reply', text: '在的，有什么可以帮你？' })
+      })
+      return true
+    }
 
     const state = routingInput(text)
     const attempt = async (kind: 'luna' | 'deepseek', model: Omit<DecisionAttempt, 'calls'>, decide: Decide) => {

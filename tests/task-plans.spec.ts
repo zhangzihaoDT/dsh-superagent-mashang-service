@@ -42,6 +42,49 @@ const fixture = async (choice: RouteChoice, failure?: 'http' | 'invalid' | 'quot
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 
 describe('unified decision paths', () => {
+  it.each(['在吗？', '在吗', ' 你好！ ', 'Hello!'])('answers a private greeting once without model calls: %s', async text => {
+    const { host, fetch } = await fixture('native')
+    try {
+      const trigger = feishu('greeting', text, { chat_type: 'p2p', mentions: [] })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(host.runtime.store.receipts.get(key('direct-greeting', trigger.id))).toMatchObject({
+        status: 'sent', text: '在的，有什么可以帮你？', channel: trigger.channel, triggerId: trigger.id,
+      })
+      expect(fetch).not.toHaveBeenCalled()
+      expect(host.stream).not.toHaveBeenCalled()
+      expect(host.candidates()).toEqual([])
+      expect(host.runtime.store.tickets.list()).toEqual([])
+    } finally { await host.stop() }
+  })
+
+  it('does not auto-reply to unauthorized private greetings', async () => {
+    const { host } = await fixture('native')
+    try {
+      const trigger = feishu('stranger', '在吗？', { chat_type: 'p2p', sender_id: 'ou_stranger', mentions: [] })
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(host.runtime.store.receipts.get(key('direct-greeting', trigger.id))).toBeUndefined()
+    } finally { await host.stop() }
+  })
+
+  it.each([
+    ['在吗？', { chat_type: 'group' }],
+    ['在吗？帮我分析一下销量', { chat_type: 'p2p' }],
+    ['你好', { chat_type: 'p2p', msg_type: 'post' }],
+  ] as const)('keeps normal routing for %s with %j', async (text, overrides) => {
+    const { host } = await fixture('native')
+    try {
+      const trigger = feishu('regular', text, overrides)
+      host.runtime.receive(trigger)
+      await host.runtime.idle()
+      expect(host.runtime.store.receipts.get(key('direct-greeting', trigger.id))).toBeUndefined()
+      expect(host.candidates()).toEqual([trigger.id])
+    } finally { await host.stop() }
+  })
+
   it.each([undefined, 'http', 'invalid', 'quota'] as const)('routes CPCA with Luna condition %s and never launches a worker', async failure => {
     const { host, fetch, run } = await fixture('cpca-weekly-briefing', failure)
     try {
