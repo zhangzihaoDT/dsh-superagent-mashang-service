@@ -50,9 +50,10 @@ The system prompt is assembled in this order:
 3. Subscriptions and replies.
 4. Dispatch for the main Session, or work instructions for an Executor.
 5. `runtime/admission`, for the main Session only.
-6. Handoff instructions.
-7. `runtime/environment`.
-8. `runtime/policy`, for the main Session only.
+6. `runtime/data-access` for both roles. Team overrides cannot replace this section.
+7. Handoff instructions.
+8. `runtime/environment`.
+9. `runtime/policy`, for the main Session only.
 
 Admission instructions come from `prompts/admission.md`. They describe proactive assessment and when an irrelevant candidate can be ignored from its card. `orchestrator_eval` returns context rather than repeating these instructions.
 

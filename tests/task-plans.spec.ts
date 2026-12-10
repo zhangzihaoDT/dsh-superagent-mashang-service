@@ -250,10 +250,10 @@ describe('unified decision paths', () => {
       expect(run).toHaveBeenCalledExactlyOnceWith({ mode: 'refresh', date: 'latest', redraw: 'preview' },
         trigger.id, expect.any(String), expect.anything(),
         expect.objectContaining({ trigger_id: trigger.id, message_id: trigger.meta.messageId }))
-      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued' })
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued',
+        jobResult: { runId: trigger.id, status: 'preflight_passed' } })
       const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
-      expect(reply?.text).toContain('重绘预检')
-      expect(reply?.text).toContain('单次授权')
+      expect(reply).toMatchObject({ status: 'sent', triggerId: trigger.id, text: expect.stringContaining(`确认生成 ${trigger.id}`) })
       expect(host.runtime.store.tickets.list()).toEqual([])
     } finally { await host.stop() }
   })
@@ -301,11 +301,10 @@ describe('unified decision paths', () => {
       expect(run).toHaveBeenCalledExactlyOnceWith({ mode: 'dry-run', date: 'latest', redraw: 'preview' },
         trigger.id, expect.any(String), expect.anything(),
         expect.objectContaining({ trigger_id: trigger.id, message_id: trigger.meta.messageId }))
-      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued' })
+      expect(host.runtime.store.get(KV.taskPlans.route(trigger.id))).toMatchObject({ path: 'fast', job: 'cpca-weekly-briefing', outcome: 'queued',
+        jobResult: { runId: trigger.id, status: 'preflight_passed' } })
       const reply = host.runtime.store.receipts.get(key('cpca-weekly-briefing', trigger.id))
-      expect(reply?.text).toContain('重绘预检')
-      expect(reply?.text).toContain('单次授权')
-      expect(reply?.text).not.toContain('本次仅预检')
+      expect(reply).toMatchObject({ status: 'sent', triggerId: trigger.id, text: expect.stringContaining(`确认生成 ${trigger.id}`) })
       expect(host.runtime.store.tickets.list()).toEqual([])
       expect(host.candidates()).toEqual([])
     } finally { await host.stop() }

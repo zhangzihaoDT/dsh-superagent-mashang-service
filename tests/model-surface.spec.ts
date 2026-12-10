@@ -35,10 +35,10 @@ interface Skill { name: string; description: string; content: string }
 
 /**
  * Maximum combined character count of system prompt and tool definitions per role.
- * The worker budget includes controlled production jobs and the structured Feishu answer schema.
+ * The worker budget includes controlled production jobs, the structured Feishu answer schema, and the local data policy.
  * Raise it only intentionally when a new worker capability requires model-facing text.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 44_600 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 45_400 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'

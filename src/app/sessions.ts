@@ -20,6 +20,7 @@ import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RoleModel } from '../policy.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
+import { dataAccessPolicy } from './context.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
@@ -55,14 +56,18 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 /**
- * The DSH tools an Executor Session works with: files, search, the shell and its jobs, the web, skills, its todo list and
+ * The DSH tools an Executor Session works with: files, local search, the shell and its jobs, skills, its todo list and
  * subagents. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
  * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
  * messages other Sessions, or edits documents.
  */
-const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
-  'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent',
+const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill',
+  'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent',
   'order_config_ratio', 'data_prepare']
+/** Scoped tool registrations can bypass the inherited-tool allowlist, so also deny web tools at dispatch. */
+function denyWebQuery(name: string | undefined): string | undefined {
+  if (name === 'web_search' || name === 'web_fetch') return 'Web queries are disabled. Use only authorized local data for analysis.'
+}
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -272,7 +277,7 @@ export class Sessions {
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
-        agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
+        agent.ctx.tools.guard(execution => denyWebQuery(execution.name) ?? noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
       binding.disposers.push(...this.workOnly(agent, ticket!.id))
@@ -306,7 +311,7 @@ export class Sessions {
         return 'Use business_job.refresh_snapshot for authorized production refreshes'
       }
       const current = store.tickets.get(ticketId)
-      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
+      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : denyWebQuery(execution?.name)
     })]
   }
   /**
@@ -322,7 +327,9 @@ export class Sessions {
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
     if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    const disposers = this.workOnly(agent, ticketId)
+    disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-data-access', order: 9999, interpolate: false, text: () => dataAccessPolicy }))
+    this.bindings.set(agent, { disposers, subagent: true })
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {

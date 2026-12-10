@@ -18,6 +18,8 @@ Opening a blank managed Session in the Web UI can select the profile's default p
 
 Both presets run with `danger-full-access` as the operator's OS user and read messages from subscribed Threads. Account wrappers choose the agent's credentials by default; they do not isolate the process. A worker can execute programs by path and read the operator's home directory. For isolation, use a dedicated OS account containing only the agent's credentials.
 
+Analysis queries are limited to local data authorized for the requester and Ticket. Reports identify missing coverage and give the verified cutoff when available. Managed Sessions and worker subagents block the built-in web tools and instruct agents to avoid network access through shell commands, scripts and skills for analysis. Shell egress and filesystem access remain governed by the host's permissions.
+
 ## Prerequisites
 
 - Node.js 22.19+ or 24+, pnpm, git 2.32+, Python 3.8+ and tmux

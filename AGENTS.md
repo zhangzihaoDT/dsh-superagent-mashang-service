@@ -1,5 +1,11 @@
 # Coding Agent 项目说明
 
+## 数据分析查询
+
+- 仅使用当前请求者和 Ticket 均有权查询的本地数据。优先使用登记的只读查询或受管快照。文件可读、路径可见或来源公开均不代表获得数据访问权限。
+- 禁止为分析查询联网取数，包括网页搜索、抓取、外部 API 和通过 Shell、脚本、技能或子代理访问网络。不得用公开来源、其他统计口径或模型记忆填补缺口，也不得为只读查询触发刷新。
+- 数据缺失、超出权限或未覆盖请求期时，明确说明受影响的指标、可核实的数据截止时间和无法回答的范围。请求中可独立回答的部分只使用授权本地数据。
+
 ## Session Inspection CLI
 
 `dsh-session-inspect` 用于只读检查一个 Ticket 的元数据及其 Worker Session transcript，适合验收、排障和核对历史执行记录。它从 `orchestrator.sqlite` 读取 Ticket，并查找 `sessions/*/worker-<ticket-id>/` 下支持的 Session 日志，输出 JSON。仅投影 user/assistant 消息和 tool/result；忽略 reasoning 内容及非 transcript 事件。

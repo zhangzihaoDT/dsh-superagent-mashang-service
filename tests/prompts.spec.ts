@@ -48,13 +48,24 @@ it('assembles every role from fixed sections around the team sections, whatever 
   const config = { communication: 'Say little.', scope: '', delivery: 'Attach screenshots.', skills: {} }
   for (const role of ['orchestrator', 'worker'] as const) {
     const names = promptParts(config, role, 'env').map(part => part.name)
-    expect(names).toEqual(['runtime/shared', `runtime/${role}`, 'communication', 'delivery', 'runtime/subscriptions', 'runtime/replies', role === 'orchestrator' ? 'runtime/dispatch' : 'runtime/work', ...role === 'orchestrator' ? ['runtime/admission'] : [], 'runtime/handoff', 'runtime/environment'])
+    expect(names).toEqual(['runtime/shared', `runtime/${role}`, 'communication', 'delivery', 'runtime/subscriptions', 'runtime/replies', role === 'orchestrator' ? 'runtime/dispatch' : 'runtime/work', ...role === 'orchestrator' ? ['runtime/admission'] : [], 'runtime/data-access', 'runtime/handoff', 'runtime/environment'])
     const prompt = composePrompt(config, role)
     for (const fixed of [sharedPrompt, role === 'orchestrator' ? masterPrompt : workerPrompt, guides.subscriptions!, guides.replies!, handoffPolicy(role)]) expect(prompt).toContain(fixed)
     expect(prompt.endsWith(handoffPolicy(role))).toBe(true)
   }
   expect(composePrompt(config, 'orchestrator')).toContain(mainAdmissionPolicy)
   expect(composePrompt(config, 'worker')).not.toContain(mainAdmissionPolicy)
+})
+
+it('keeps the local data policy when a deployment overrides routing and worker instructions', () => {
+  const config = { ...defaultPrompts(), overrides: { 'runtime/shared': { text: 'Shared override.' },
+    'runtime/work': { text: 'Worker override.' }, 'runtime/dispatch': { text: 'Routing override.' } } }
+  for (const role of ['orchestrator', 'worker'] as const) {
+    const prompt = composePrompt(config, role)
+    expect(prompt).toContain('Use only local data the requester and Ticket are authorized to query.')
+    expect(prompt).toContain('Never use the network to gather or verify data for an analysis query')
+    expect(prompt).toContain('state the verified cutoff, if known, and which parts cannot be answered')
+  }
 })
 
 it('reads a prompt file whatever its line ends and blank lines, and names a missing or empty one', () => {

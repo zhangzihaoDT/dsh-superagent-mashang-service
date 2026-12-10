@@ -463,6 +463,7 @@ const TEXT = {
   'promptPart.skill/feishu': ['飞书技能', 'Feishu skill'],
   'promptPart.skill/github': ['GitHub 技能', 'GitHub skill'],
   'promptPart.runtime/environment': ['执行环境', 'Execution environment'],
+  'promptPart.runtime/data-access': ['数据查询权限', 'Data analysis access'],
   promptViewEdit: ['编辑', 'Edit'],
   promptViewFull: ['完整提示词', 'Full prompt'],
   promptViewHistory: ['历史', 'History'],
