@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { createReadStream } from 'node:fs'
+import { createReadStream, realpathSync } from 'node:fs'
 import { access, lstat, readdir } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { homedir } from 'node:os'
@@ -259,6 +259,12 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function invokedDirectly() {
+  if (!process.argv[1]) return false
+  try { return import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href }
+  catch { return false }
+}
+
+if (invokedDirectly()) {
   await main(process.argv.slice(2))
 }
