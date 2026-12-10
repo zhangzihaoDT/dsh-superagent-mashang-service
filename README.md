@@ -78,6 +78,22 @@ Read the numbered documents in order; each builds only on the ones before it.
 
 `pnpm check` runs the typecheck, the tests and the build.
 
+### Inspecting a persisted Session
+
+`dsh-session-inspect` is a read-only CLI for reviewing a ticket and its Worker
+Session transcript. It reads the ticket from `orchestrator.sqlite`, resolves
+`worker-<ticket-id>` under the DSH session store, and emits paginated JSON.
+Reasoning blocks and non-transcript events are omitted.
+
+```sh
+DSH_HOME="$PWD/.artifacts/superagent-setup/dsh-home" \
+  node scripts/dsh-session-inspect.mjs 52ce780acbb9c19698e2301cabd53199
+```
+
+If the DSH home contains multiple profile databases, select one with
+`--db <path>`. Use `--offset <n>` and `--limit <n>` to page through transcript
+messages; `--dsh-home <path>` can override `DSH_HOME`.
+
 ## License
 
 [MIT](LICENSE)

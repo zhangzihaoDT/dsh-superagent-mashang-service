@@ -8,6 +8,9 @@
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
+  "bin": {
+    "dsh-session-inspect": "./scripts/dsh-session-inspect.mjs"
+  },
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",
@@ -28,6 +31,7 @@
     "contracts",
     "prompts",
     "skills",
+    "scripts/dsh-session-inspect.mjs",
     "scripts/probe-dataset.py",
     "plugins/dsh-data-prep/dataset_probe.py"
   ],

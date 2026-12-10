@@ -454,6 +454,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |
 | `tests/runtime.spec.ts` | The whole application on a simulated DeepSeek Harness host, through tools and HTTP |
 | `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, and the shapes and checks of the other main Session tools |
+| `tests/session-inspect.spec.ts` | The read-only `dsh-session-inspect` CLI: ticket lookup, transcript projection, pagination, missing sessions and profile ambiguity |
 | `tests/business-jobs.spec.ts` | The controlled production job: explicit authorization, allowlisted direct execution, refusal of inferred/unauthorized/unknown jobs, status recovery and the detached launcher |
 | `tests/cpca-briefing.spec.ts` | Cross-project roots and environment, data attestation, deterministic Source routing, status mapping, review, deduplication and timeout handling |
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
