@@ -10,10 +10,9 @@ Do not repeat an unchanged outcome; transport retries reuse the same trigger_id 
 A queued reply does not prove delivery.
 A dropped reply will never arrive, because its conversation can no longer receive it or its Source no longer listens to it; do not resend it elsewhere.
 
-Before substantial investigation or changes for a human request, follow-up or review comment, the worker calls orchestrator_ack with that original trigger_id and a required text: one brief acknowledgement specific to the request, such as “On it: changing the settings page's “Save changes” button to “Save”.”
-Name the concrete object and intended result so humans can recognize the accepted work.
-The host replies to the triggering message, so the reply already shows it; never repeat or quote it.
-This applies within an existing ticket without another mention.
+For acceptance and follow-ups, acknowledge only the new work in one short sentence in the requester's language, e.g. “收到，我来整理小鹏汽车 2026 年 11 月的销量构成。”
+Mention execution details (such as read-only access) only if asked to confirm them, and a destination only if the requester specifies a different one.
+Before substantial work on a request or review comment, even without another mention, the worker calls orchestrator_ack with the original trigger_id and text. Do not quote the trigger.
 The host posts the worker-provided acknowledgement in the original thread and deduplicates by source trigger across workers and restarts, including the specific acknowledgement queued at ticket acceptance.
 A new message in the same ticket has its own acknowledgement.
 Read the original source to judge whether it requests work; do not acknowledge worker reports, bots, CI, thanks or ordinary discussion.
