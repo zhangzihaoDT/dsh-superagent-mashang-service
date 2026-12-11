@@ -1,3 +1,5 @@
+import { automotiveCommand, isAutomotive } from './automotive-query-params.ts'
+import { automotiveGrant, executeAutomotiveQuery, type AutomotiveScope } from './automotive-queries.ts'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, open, readFile, stat } from 'node:fs/promises'
@@ -8,7 +10,7 @@ import type { ReplyTable, ResultTable } from '../core/index.ts'
 import { createDataPreparation } from '../../plugins/dsh-data-prep/index.js'
 import { readJson, writeJson } from './business-jobs.ts'
 import { managedProjects, projectEnvironment, verifyCapability, verifyProject } from './managed-projects.ts'
-import { queryCommand, queryRequirements, type QueryCommand } from './service-query-params.ts'
+import { queryCommand, queryRequirements, type OrderQueryCommand, type QueryCommand } from './service-query-params.ts'
 
 const exec = promisify(execFile)
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -84,15 +86,18 @@ export type QueryResult = {
 }
 
 /** Include worktree source bytes in the version, including newly delivered, untracked Service modules. */
-async function serviceVersion(root: string, signal: AbortSignal): Promise<ServiceVersion> {
+async function serviceVersion(root: string, signal: AbortSignal, automotive = false): Promise<ServiceVersion> {
   const git = async (...args: string[]) => (await exec('git', args, {
     cwd: root, env: projectEnvironment(), signal, timeout: 10_000, maxBuffer: 1024 * 1024,
   })).stdout
-  const [head, listed] = await Promise.all([
-    git('rev-parse', 'HEAD'),
-    git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'jobs', 'workspace', 'shared', 'dataset'),
-  ])
-  const paths = [...new Set(listed.split('\0').filter(path => path.endsWith('.py') && !/(^|\/)(tests|outputs|__pycache__)\//.test(path)))].sort()
+  const head = await git('rev-parse', 'HEAD')
+  const automotiveEngine = '.opencode/skills/automotive-sales-query/scripts'
+  const paths = automotive ? [
+    'jobs/__init__.py', 'jobs/automotive_sales.py', 'jobs/config/jobs_config.json',
+    automotiveEngine + '/automotive_query.py', automotiveEngine + '/query_catalog.json',
+  ] : [...new Set((await git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    'jobs', 'workspace', 'shared', 'dataset')).split('\0')
+    .filter(path => path.endsWith('.py') && !/(^|\/)(tests|outputs|__pycache__)\//.test(path)))].sort()
   const hash = createHash('sha256')
   for (const path of paths) {
     signal.throwIfAborted()
@@ -124,7 +129,7 @@ const errorLabels: Record<string, string> = {
   AMBIGUOUS_DIMENSION: '配置名称对应多个编码，请指定 config:<属性编码>',
 }
 
-function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): { message: string; table?: ReplyTable } {
+function render(command: OrderQueryCommand, receipt: QueryReceipt, scope: z.infer<typeof verifiedScope>): { message: string; table?: ReplyTable } {
   if (command.job === 'launch-lock-summary') {
     const result = launchResult.parse(receipt.result)
     const window = launchScope.parse(receipt.scope).time_window
@@ -198,7 +203,7 @@ function render(command: QueryCommand, receipt: QueryReceipt, scope: z.infer<typ
   return { message, table: { introduction, sections, notes: notes.join('\n\n') } }
 }
 
-export async function executeServiceQuery(root: string, snapshot: string, command: QueryCommand, signal: AbortSignal):
+export async function executeServiceQuery(root: string, snapshot: string, command: OrderQueryCommand, signal: AbortSignal):
 Promise<{ receipt: QueryReceipt; message: string; version: string; table?: ReplyTable }> {
   const argumentsChecked = queryCommand(command.job, command.params)
   if (!argumentsChecked) throw new Error('查询参数不符合 Service V1')
@@ -253,9 +258,12 @@ Promise<{ receipt: QueryReceipt; message: string; version: string; table?: Reply
 export class ServiceQueries {
   constructor(private readonly stateDir: string, private readonly root: () => string) {}
 
-  async run(command: QueryCommand, triggerId: string, signal: AbortSignal): Promise<QueryResult> {
+  async run(command: QueryCommand, triggerId: string, signal: AbortSignal, scope?: AutomotiveScope): Promise<QueryResult> {
     signal.throwIfAborted()
     const runId = `dsh-query-${sha256(triggerId).slice(0, 32)}`
+    const automotive = isAutomotive(command.job) ? automotiveCommand(command.job, command.params) : undefined
+    const access = automotive && await automotiveGrant(this.stateDir, automotive, scope)
+    if (isAutomotive(command.job) && !access) return { runId, status: 'ACCESS_DENIED', message: '当前请求未获准使用汽车销量快照，无法回答该查询。' }
     const directory = join(this.stateDir, 'business-jobs', 'queries', runId)
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const path = join(directory, 'result.json')
@@ -263,28 +271,36 @@ export class ServiceQueries {
     try { await (await open(join(directory, 'started'), 'wx', 0o600)).close() } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       const saved = await readJson<QueryResult>(path)
+      if (saved && access && saved.snapshotVersion && saved.snapshotVersion !== access.manifestSha256) {
+        return { runId, status: 'ACCESS_DENIED', message: '原查询版本不在当前授权范围内。' }
+      }
       if (saved) return { ...saved, completedAt: saved.completedAt ?? (await stat(path)).mtime.toISOString() }
       return { runId, status: 'interrupted', message: '查询中断，未取得可核验回执' }
     }
     let result: QueryResult
     try {
       const root = await verifyProject(managedProjects(process.env, this.root())['mashang-service'], signal)
-      const service = await serviceVersion(root, signal)
+      const service = await serviceVersion(root, signal, !!automotive)
       const started = performance.now()
-      const requirements = queryRequirements(command)
-      const preparation = createDataPreparation({
-        businessRoot: root, stateDir: this.stateDir, python: join(root, '.venv/bin/python'), registry: 'mashang',
-        definitions: requirements.definitions.map(id => ({ id, path: `shared/schema/${id}.json` })),
-      })
-      const prepared = await preparation.ensure(requirements, { signal, copyOnly: true })
-      if (!prepared.snapshot?.directory) throw new Error('未取得包含必需数据和口径的只读快照')
-      const queryStart = performance.now()
-      const queried = await executeServiceQuery(root, join(prepared.snapshot.directory, 'snapshot.json'), command, signal)
-      const queryMs = Math.round(performance.now() - queryStart)
-      const after = await serviceVersion(root, signal)
+      if (automotive && access) {
+        const query = await executeAutomotiveQuery(root, access, automotive, signal)
+        result = { runId, service, ...query }
+      } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
+        const requirements = queryRequirements(command)
+        const preparation = createDataPreparation({
+          businessRoot: root, stateDir: this.stateDir, python: join(root, '.venv/bin/python'), registry: 'mashang',
+          definitions: requirements.definitions.map(id => ({ id, path: `shared/schema/${id}.json` })),
+        })
+        const prepared = await preparation.ensure(requirements, { signal, copyOnly: true })
+        if (!prepared.snapshot?.directory) throw new Error('未取得包含必需数据和口径的只读快照')
+        const queryStart = performance.now()
+        const queried = await executeServiceQuery(root, join(prepared.snapshot.directory, 'snapshot.json'), command, signal)
+        const queryMs = Math.round(performance.now() - queryStart)
+        result = { runId, status: queried.receipt.status, receipt: queried.receipt, snapshotVersion: queried.version, service,
+          timingMs: { prepare: Math.round(queryStart - started), query: queryMs }, message: queried.message, ...(queried.table && { table: queried.table }) }
+      } else throw new Error('未知的查询契约')
+      const after = await serviceVersion(root, signal, !!automotive)
       if (after.head !== service.head || after.sourceSha256 !== service.sourceSha256) throw new Error('查询期间 Service 源码版本发生变化')
-      result = { runId, status: queried.receipt.status, receipt: queried.receipt, snapshotVersion: queried.version, service,
-        timingMs: { prepare: Math.round(queryStart - started), query: queryMs }, message: queried.message, ...(queried.table && { table: queried.table }) }
     } catch (error) {
       const detail = error instanceof z.ZodError ? 'Service 或快照回执不符合 V1' : '快照准备或 Service 执行失败'
       result = { runId, status: signal.aborted ? 'interrupted' : 'failed', message: signal.aborted ? '查询已中断' : `查询未完成 · ${detail}` }

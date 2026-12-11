@@ -1,8 +1,9 @@
+import { automotiveCommand, automotiveIds, automotiveIntent, automotiveSchemas, isAutomotive, type AutomotiveCommand } from './automotive-query-params.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 
-export const SERVICE_QUERY_IDS = ['order-config-mix', 'launch-lock-summary'] as const
+export const SERVICE_QUERY_IDS = ['order-config-mix', 'launch-lock-summary', ...automotiveIds] as const
 export type ServiceQueryId = typeof SERVICE_QUERY_IDS[number]
 const date = z.iso.date().refine(value => !value.startsWith('0000-'))
 const key = z.string().regex(/^[a-z][a-z0-9]*$/i).max(40)
@@ -37,12 +38,15 @@ const launch = z.strictObject({
   retention_basis: z.enum(['snapshot_refund_status', 'refund_approval_as_of']).optional(),
 })
 
-export type QueryCommand = { job: 'order-config-mix'; params: z.infer<typeof mix> } |
+export type OrderQueryCommand = { job: 'order-config-mix'; params: z.infer<typeof mix> } |
   { job: 'launch-lock-summary'; params: z.infer<typeof launch> }
 
-export const querySchemas = { 'order-config-mix': mix, 'launch-lock-summary': launch }
+export type QueryCommand = OrderQueryCommand | AutomotiveCommand
+
+export const querySchemas = { ...automotiveSchemas, 'order-config-mix': mix, 'launch-lock-summary': launch }
 
 export function queryCommand(job: ServiceQueryId, input: unknown): QueryCommand | undefined {
+  if (isAutomotive(job)) return automotiveCommand(job, input)
   if (job === 'order-config-mix') {
     const result = querySchemas[job].safeParse(input)
     if (result.success) return { job, params: result.data }
@@ -52,7 +56,7 @@ export function queryCommand(job: ServiceQueryId, input: unknown): QueryCommand 
   }
 }
 
-export function queryRequirements(command: QueryCommand) {
+export function queryRequirements(command: OrderQueryCommand) {
   const mix = command.job === 'order-config-mix' ? command.params : undefined
   return {
     datasets: ['order_data', ...(mix && !builtinDimensions.some(dimension => dimension === mix.dimension) ? ['config_attribute'] : [])],
@@ -108,6 +112,10 @@ function identifyVehicle(text: string, rules: Definitions): [{ generation: strin
 }
 
 export function naturalQuery(job: ServiceQueryId, input: string, root: string): QueryCommand | undefined {
+  if (isAutomotive(job)) {
+    const parsed = automotiveIntent(input)
+    return parsed?.job === job ? parsed : undefined
+  }
   // Consume every clause. Unhandled constraints, charts, comparisons and explanations keep their Native path.
   let text = compact(input)
   if (text.length > 420 || /https?:|\b\/job\b/.test(text)) return

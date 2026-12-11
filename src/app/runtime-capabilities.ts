@@ -1,7 +1,7 @@
 /** Read-only projection of the loaded plugin and the route's in-process query bindings. */
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { querySchemas, type ServiceQueryId } from './service-query-params.ts'
+import { SERVICE_QUERY_IDS, querySchemas, type ServiceQueryId } from './service-query-params.ts'
 
 export interface PluginRuntimeIdentity {
   version: string
@@ -10,7 +10,7 @@ export interface PluginRuntimeIdentity {
 }
 
 // Keep both diagnostic targets visible even if the dispatcher's registry loses an entry.
-const targets: readonly ServiceQueryId[] = ['order-config-mix', 'launch-lock-summary']
+const targets: readonly ServiceQueryId[] = [...SERVICE_QUERY_IDS]
 
 export function queryCapabilities(registry: readonly string[], schemas: Partial<Record<ServiceQueryId, z.ZodType>>, handlerBound: boolean) {
   return targets.map(job => {

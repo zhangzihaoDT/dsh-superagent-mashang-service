@@ -1,3 +1,4 @@
+import { isAutomotive } from './automotive-query-params.ts'
 import { key, type Engine, type OutboundMessage, type ReplyTable, type Trigger } from '../core/index.ts'
 import { FeishuReplyTooLarge } from '../sources/feishu-reply.ts'
 import { KV } from '../kv.ts'
@@ -38,6 +39,10 @@ const supportedLaunchInstruction = (value: string): boolean => {
   return /^(?:按)?上市以来(?:累计)?(?:普通)?锁单(?:口径)?(?:数|数量)?$/.test(compact)
 }
 function missingQueryParameters(job: ServiceQueryId, params: Record<string, unknown>): string[] {
+  if (isAutomotive(job)) {
+    const issues = querySchemas[job].safeParse(params).error?.issues ?? []
+    return issues.flatMap(issue => typeof issue.path[0] === 'string' && !Object.hasOwn(params, issue.path[0]) ? [issue.path[0]] : [])
+  }
   if (job === 'launch-lock-summary') return Object.hasOwn(params, 'generation') ? [] : ['generation']
   const missing = [
     ...(Object.hasOwn(params, 'dimension') ? [] : ['dimension']),
@@ -346,8 +351,11 @@ export class BusinessJobRoute {
           : '。本次仅预检，未生成图片或正式发布。'
         if (record.preflight_table) table = { ...record.preflight_table, introduction: message }
       }
-    } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
-      const result = await this.host.queries.run(command, id, signal)
+    } else if ('params' in command) {
+      const principal = principalForTrigger(store.settings(), trigger)
+      const result = isAutomotive(command.job) && principal && trigger.channel
+        ? await this.host.queries.run(command, id, signal, { principal, thread: trigger.channel.thread })
+        : await this.host.queries.run(command, id, signal)
       ;({ runId, status, message, timingMs, completedAt, table } = result)
     } else {
       const result = await this.host.service.executeTrigger(trigger, command.job, signal)

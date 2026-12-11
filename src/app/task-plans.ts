@@ -1,3 +1,4 @@
+import { automotiveLabels } from './automotive-query-params.ts'
 /** Parses task-local model directives and bounds the inputs that may reach OpenCode. */
 import type { Trigger } from '../core/index.ts'
 import { BUSINESS_JOBS, type BusinessJobId } from './business-jobs.ts'
@@ -78,6 +79,7 @@ export interface TaskDecisionRecord {
 export type TaskPlanRecord = TaskDecisionRecord | LegacyTaskPlanRecord
 
 export const routeChoices: Readonly<Record<RouteChoice, string>> = {
+  ...automotiveLabels,
   native: 'Open-ended reasoning, research, explanation, work requiring context, more than one job, or any task not fully covered by one registered job. Includes requests to render paid images or formally publish.',
   [CPCA_JOB]: `${CPCA_JOB_SPEC.label}. Refresh official CPCA weekly passenger vehicle retail data or ingest a WeChat article and optionally preflight the fixed-layout briefing, preflight an existing edition, or prepare the latest weekly report's drawing input with redraw preview, including a combined refresh-and-prepare request. Covers conditional preflight if the data is already current. Includes a clearly requested operation with a missing article link so the application can ask for it. No paid image generation, approval or formal publication.`,
   'order-config-mix': 'Read-only distribution for one generation or family and one dimension (seat count, power type, product version, order type or exact configured attribute). Metrics are ordinary locks (including refunded), retained locks, deliveries or invoices. Supports launch date/opening, explicit dates, all, last 7/30 days, month/year to date, and fixed order type and test order filters. Power grouping or filtering is limited to seat mix. No comparison across metrics or dimensions, investigation, external publication or refresh.',

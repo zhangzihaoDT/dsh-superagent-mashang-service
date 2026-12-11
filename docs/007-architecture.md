@@ -320,6 +320,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/business-jobs.ts`, `refresh-receipt.ts` | Production refresh registry, authorization by Source and write scope, stable run ID, detached execution, Service status recovery, and V1/V2 receipt delivery |
 | `src/app/runtime-capabilities.ts` | Read-only management diagnostics for plugin identity and the live query dispatcher |
+| `src/app/automotive-query-params.ts`, `automotive-queries.ts` | Twelve automotive query schemas, whole-request routing, scoped local file handoff and Service result delivery |
 | `src/app/service-query-params.ts`, `service-queries.ts` | Read-only Service V1 request mapping, copy snapshot binding, run deduplication, receipt verification and fixed replies |
 | `src/app/managed-projects.ts` | Host-side production checkout registry and CPCA Capability grants |
 | `src/app/cpca-intent.ts`, `business-job-route.ts` | Local parameter validation and allowlist-authorized dispatch through the durable queue |
@@ -429,6 +430,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
 | `tests/feishu-explicit-body.spec.ts` | Feishu author-body extraction, attachment isolation and quoted/forwarded command rejection |
 | `tests/explicit-job.spec.ts` | Structured explicit Job command parsing, JSON boundaries, and ambiguous input |
+| `tests/automotive-jobs.spec.ts` | Automotive request routing, snapshot authorization and cross-project replay of the original November request |
 | `tests/service-query-receipt.spec.ts` | Synthetic Service Receipt validation and partial-success result rendering without production data |
 | `tests/feishu-evidence.spec.ts` | Redacted event evidence, identity provenance and legacy Store compatibility |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |

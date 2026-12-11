@@ -1,3 +1,4 @@
+import { automotiveIntent } from './automotive-query-params.ts'
 /** Classify authorized standalone requests before native admission and track the actual decision and execution. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -147,6 +148,9 @@ export class TaskPlanning {
       })
       return true
     }
+
+    const automotive = automotiveIntent(text)
+    if (automotive && this.host.job(trigger, text, automotive.job, record)) return true
 
     const state = routingInput(text)
     const attempt = async (kind: 'luna' | 'deepseek', model: Omit<DecisionAttempt, 'calls'>, decide: Decide) => {

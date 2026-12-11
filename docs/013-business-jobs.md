@@ -206,3 +206,46 @@ node lib/business-job.js --job cpca-weekly-briefing \
 node lib/business-job.js --job cpca-weekly-briefing --status \
   --state-dir "$state" --request-id cpca-wechat-2026-11-22
 ```
+
+## 汽车上险月度查询
+
+Service 的 `jobs.automotive_sales` 复用 `automotive-sales-query/scripts/automotive_query.py`。SuperAgent 识别完整的单项请求并走 Fast Path，也接受 `/job <Job ID> <JSON 对象>`。例如 `列出小鹏汽车26 年 11 月销量数据组成` 对应 `/job auto-brand-breakdown {"brand":"小鹏汽车","month":"2026-11"}`。品牌别名和车型歧义由 Service 处理。
+
+| Job ID | 查询 | 必填参数 |
+|---|---|---|
+| `auto-market-overview` | 全国市场销量、同比和新能源渗透率 | month |
+| `auto-brand-sales` | 品牌销量 | month、brand |
+| `auto-brand-breakdown` | 品牌分车型组成 | month、brand |
+| `auto-model-sales` | 车型销量 | month、model |
+| `auto-model-energy-sales` | 车型指定动力销量 | month、model、energy |
+| `auto-model-ranking` | 车型销量排名 | month |
+| `auto-brand-ranking` | 品牌销量排名 | month |
+| `auto-geo-sales` | 区域销量 | month |
+| `auto-price-segment` | 价格带结构 | month |
+| `auto-product-segment` | 产品细分结构 | month |
+| `auto-sales-trend` | 按主题查询趋势 | topic，以及 month 或 start_month 和 end_month |
+| `auto-dataset-status` | 六张表的覆盖范围和可用性 | 空对象 |
+
+月份格式为 `YYYY-MM`。趋势支持 `market`、`brand`、`model`、`geo`、`price`、`product`。各 Job 的可选筛选项随底表变化，运行时能力接口提供已加载的参数 Schema。授权版本缺月时，回执给出 `DATA_NOT_AVAILABLE` 和已核验的截止月份。查询阶段仅读取本地交接文件。
+
+### 宿主绑定本地授权版本
+
+部署方将已获授权的不可变文件交接目录绑定到具体请求主体、投递线程和 Job。目录内存放原始宿主交接清单 `manifest.json` 和清单对应的同名 Parquet。登记文件为宿主管理的 `<stateDir>/business-jobs/automotive-sales/grants.json`，仅由受信宿主维护。以下是字段示意。
+
+```json
+[{
+  "principal": {"source": "feishu", "id": "<已核验主体 ID>"},
+  "thread": "<Trigger.channel.thread>",
+  "jobs": ["auto-brand-breakdown"],
+  "directory": "/absolute/path/to/authorized-handoff",
+  "manifestSha256": "<manifest.json 的 64 位小写 SHA-256>"
+}]
+```
+
+执行时宿主复核消息准入、主体、线程和 Job，匹配唯一授权后校验清单摘要。Service 再核对来源目录、表名、下载状态、大小、哈希与实际月份。缺少匹配授权时返回 `ACCESS_DENIED`。清单版本无法确认时返回 `DATA_VERSION_UNVERIFIED`。新版本通过宿主授权交接流程登记。每个 Trigger 使用原有查询执行记录和 Outbox 去重。
+
+跨仓库验收可在 SuperAgent checkout 运行以下命令。它调用指定 Service 的 Python 环境生成临时合成数据，逐一通过宿主消息入口执行十二个 Job，并重放原始小鹏查询。
+
+```sh
+DSH_TEST_AUTOMOTIVE_SERVICE=/absolute/path/to/mashang-service pnpm exec vitest run tests/automotive-jobs.spec.ts
+```
