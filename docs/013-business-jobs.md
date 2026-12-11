@@ -226,26 +226,19 @@ Service 的 `jobs.automotive_sales` 复用 `automotive-sales-query/scripts/autom
 | `auto-sales-trend` | 按主题查询趋势 | topic，以及 month 或 start_month 和 end_month |
 | `auto-dataset-status` | 六张表的覆盖范围和可用性 | 空对象 |
 
-月份格式为 `YYYY-MM`。趋势支持 `market`、`brand`、`model`、`geo`、`price`、`product`。各 Job 的可选筛选项随底表变化，运行时能力接口提供已加载的参数 Schema。授权版本缺月时，回执给出 `DATA_NOT_AVAILABLE` 和已核验的截止月份。查询阶段仅读取本地交接文件。
+月份格式为 `YYYY-MM`。趋势支持 `market`、`brand`、`model`、`geo`、`price`、`product`。各 Job 的可选筛选项随底表变化，运行时能力接口提供已加载的参数 Schema。授权数据缺月时，回执给出 `DATA_NOT_AVAILABLE` 和已核验的截止月份。
 
-### 宿主绑定本地授权版本
+### 宿主授权本地权威数据
 
-部署方将已获授权的不可变文件交接目录绑定到具体请求主体、投递线程和 Job。目录内存放原始宿主交接清单 `manifest.json` 和清单对应的同名 Parquet。登记文件为宿主管理的 `<stateDir>/business-jobs/automotive-sales/grants.json`，仅由受信宿主维护。以下是字段示意。
+在宿主管理的 `<stateDir>/business-jobs/automotive-sales/grants.json` 中，按已核验的主体、飞书话题和 Job 登记 `source: "service-local"`。收到请求后，DSH 核对消息准入及唯一匹配的授权，再调用固定 Service Job。Service 只读打开自身仓库内 `dataset/TP&MIX-ways/` 的 registry 和本次查询所需的 Parquet。回执包含 registry 构建版本与实际覆盖月份。
 
 ```json
 [{
   "principal": {"source": "feishu", "id": "<已核验主体 ID>"},
-  "thread": "<Trigger.channel.thread>",
+  "thread": "feishu:<chat_id>:<root_message_id>",
   "jobs": ["auto-brand-breakdown"],
-  "directory": "/absolute/path/to/authorized-handoff",
-  "manifestSha256": "<manifest.json 的 64 位小写 SHA-256>"
+  "source": "service-local"
 }]
 ```
 
-执行时宿主复核消息准入、主体、线程和 Job，匹配唯一授权后校验清单摘要。Service 再核对来源目录、表名、下载状态、大小、哈希与实际月份。缺少匹配授权时返回 `ACCESS_DENIED`。清单版本无法确认时返回 `DATA_VERSION_UNVERIFIED`。新版本通过宿主授权交接流程登记。每个 Trigger 使用原有查询执行记录和 Outbox 去重。
-
-跨仓库验收可在 SuperAgent checkout 运行以下命令。它调用指定 Service 的 Python 环境生成临时合成数据，逐一通过宿主消息入口执行十二个 Job，并重放原始小鹏查询。
-
-```sh
-DSH_TEST_AUTOMOTIVE_SERVICE=/absolute/path/to/mashang-service pnpm exec vitest run tests/automotive-jobs.spec.ts
-```
+此授权允许查询后续发布到同一路径的资产版本。只有部署方可将已核准使用当前资产的授权迁移到此模式。同一主体、线程、Job 只保留一条匹配授权。多条匹配或没有匹配时返回 `ACCESS_DENIED`。

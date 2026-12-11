@@ -1,5 +1,5 @@
 import { automotiveCommand, isAutomotive } from './automotive-query-params.ts'
-import { automotiveGrant, executeAutomotiveQuery, type AutomotiveScope } from './automotive-queries.ts'
+import { automotiveGrant, isAutomotiveLocalVersion, executeAutomotiveQuery, type AutomotiveScope } from './automotive-queries.ts'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, open, readFile, stat } from 'node:fs/promises'
@@ -263,7 +263,7 @@ export class ServiceQueries {
     const runId = `dsh-query-${sha256(triggerId).slice(0, 32)}`
     const automotive = isAutomotive(command.job) ? automotiveCommand(command.job, command.params) : undefined
     const access = automotive && await automotiveGrant(this.stateDir, automotive, scope)
-    if (isAutomotive(command.job) && !access) return { runId, status: 'ACCESS_DENIED', message: '当前请求未获准使用汽车销量快照，无法回答该查询。' }
+    if (isAutomotive(command.job) && !access) return { runId, status: 'ACCESS_DENIED', message: '当前请求未获准使用汽车上险数据，无法回答该查询。' }
     const directory = join(this.stateDir, 'business-jobs', 'queries', runId)
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const path = join(directory, 'result.json')
@@ -271,7 +271,7 @@ export class ServiceQueries {
     try { await (await open(join(directory, 'started'), 'wx', 0o600)).close() } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       const saved = await readJson<QueryResult>(path)
-      if (saved && access && saved.snapshotVersion && saved.snapshotVersion !== access.manifestSha256) {
+      if (saved && access && saved.snapshotVersion && !isAutomotiveLocalVersion(saved.snapshotVersion)) {
         return { runId, status: 'ACCESS_DENIED', message: '原查询版本不在当前授权范围内。' }
       }
       if (saved) return { ...saved, completedAt: saved.completedAt ?? (await stat(path)).mtime.toISOString() }
@@ -283,7 +283,7 @@ export class ServiceQueries {
       const service = await serviceVersion(root, signal, !!automotive)
       const started = performance.now()
       if (automotive && access) {
-        const query = await executeAutomotiveQuery(root, access, automotive, signal)
+        const query = await executeAutomotiveQuery(root, automotive, signal)
         result = { runId, service, ...query }
       } else if (command.job === 'order-config-mix' || command.job === 'launch-lock-summary') {
         const requirements = queryRequirements(command)

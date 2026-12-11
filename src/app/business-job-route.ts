@@ -1,5 +1,5 @@
 import { isAutomotive } from './automotive-query-params.ts'
-import { key, type Engine, type OutboundMessage, type ReplyTable, type Trigger } from '../core/index.ts'
+import { key, threadKey, type Engine, type OutboundMessage, type ReplyTable, type Trigger } from '../core/index.ts'
 import { FeishuReplyTooLarge } from '../sources/feishu-reply.ts'
 import { KV } from '../kv.ts'
 import { allowedSender, principalForTrigger, resolvePrincipal } from '../policy.ts'
@@ -353,8 +353,9 @@ export class BusinessJobRoute {
       }
     } else if ('params' in command) {
       const principal = principalForTrigger(store.settings(), trigger)
-      const result = isAutomotive(command.job) && principal && trigger.channel
-        ? await this.host.queries.run(command, id, signal, { principal, thread: trigger.channel.thread })
+      const thread = trigger.threads[0]
+      const result = isAutomotive(command.job) && principal && thread && trigger.channel
+        ? await this.host.queries.run(command, id, signal, { principal, thread: threadKey(thread) })
         : await this.host.queries.run(command, id, signal)
       ;({ runId, status, message, timingMs, completedAt, table } = result)
     } else {
